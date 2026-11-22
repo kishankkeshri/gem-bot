@@ -18,8 +18,10 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
+from gembot import pdf as pdftools
 from gembot import state, store
 from gembot.cards import keyboard, tg
+from gembot.sources import iitism
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -80,17 +82,38 @@ def on_button(q: dict) -> None:
 def send_pdf(sid: str, bid: dict, reply_to) -> None:
     """Every PDF tap ends in the PDF, or in a message with the bid number and link - never in silence."""
     label = bid["key"].split(":", 1)[-1]
+    url = bid.get("doc_url")
+
+    def say(text: str) -> None:
+        tg(TOKEN, "sendMessage", chat_id=CHAT, reply_to_message_id=reply_to, allow_sending_without_reply="true",
+           disable_web_page_preview="true", text=text)
+
     try:
         pdfs = ROOT / "data" / "pdfs"
         candidates = [Path(bid["pdf"]) if bid.get("pdf") else None,  # the path may be another machine's
                       pdfs / Path(bid["pdf"]).name if bid.get("pdf") else None, pdfs / f"{sid}.pdf"]
-        pdf = next((p for p in candidates if p and p.exists()), None)
-        if pdf is None and bid.get("doc_url"):
-            pdf = pdfs / f"{sid}.pdf"
-            pdf.parent.mkdir(parents=True, exist_ok=True)
-            r = requests.get(bid["doc_url"], headers={"User-Agent": UA}, timeout=60)
+        for p in candidates:  # an older version saved an HTML page as <sid>.pdf - never send that again
+            if p and p.exists() and p.parent == pdfs and not pdftools.is_pdf_file(p):
+                p.unlink()
+        pdf = next((p for p in candidates if p and p.exists() and pdftools.is_pdf_file(p)), None)
+        if pdf is None and bid["key"].startswith("iitism:") and not iitism.is_document(url):
+            print(f"  no NIT for {label}: {url}", flush=True)
+            say(f"📄 No tender document for {label} ({bid['title'][:60]}).\n"
+                f"{iitism.doc_problem(url)}.\n"
+                f"All that is published is the listing row: title, last date {bid.get('end') or '?'}. "
+                "EMD, eligibility and specs are unknown. The bot will send the NIT if IIT ISM attaches it.\n"
+                f"Tenders page: {iitism.URL}")
+            return
+        if pdf is None and url:
+            r = requests.get(url, headers={"User-Agent": UA}, timeout=60)
             r.raise_for_status()
-            pdf.write_bytes(r.content)
+            try:
+                pdf = pdftools.save_pdf(r.content, pdfs / f"{sid}.pdf", url, r.headers.get("Content-Type", ""))
+            except pdftools.NotAPdf as e:
+                print(f"  not a pdf for {label}: {e}", flush=True)
+                say(f"📄 No PDF for {label} ({bid['title'][:60]}): the link opens a web page, not a document.\n"
+                    f"Open it here: {url}")
+                return
         if pdf is None:
             raise FileNotFoundError("no document link")
         name = "".join(c if c.isalnum() or c in "-_" else "_" for c in label) + ".pdf"

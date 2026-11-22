@@ -93,7 +93,8 @@ def contacts(b: dict, today: date) -> list[str]:
     """Who is behind the bid, as printed in the document. Tech-evaluation committee names are never published."""
     f, out = b["f"], []
     out.append(f"👤 Indenter (consignee): <b>{html.escape(f('consignee_officer'))}</b>" if f("consignee_officer")
-               else "👤 Indenter: not named in this document")
+               else ("👤 Indenter: unknown (no document)" if b.get("doc_problem") and not b.get("pdf")
+                     else "👤 Indenter: not named in this document"))
     buyer = [html.escape(x) for x in (b["row"].get("buyer_account"), f("buyer_email") or f("purchase_office")) if x]
     if buyer:
         out.append("🏢 Buyer " + " · ".join(buyer))
@@ -129,6 +130,14 @@ def card(b: dict, entities: dict, today: date) -> str:
 
     L = [f"{EMOJI[a['rating']]} <b>{a['rating']}</b> · {html.escape(ent_name)} · {when}",
          f"<b>{html.escape(item(b)[:140])}</b>{qty}"]
+    if b.get("nit_update"):
+        L.insert(0, "📄 <b>NIT now published</b> for a tender you already got – this card is from the document")
+    if b.get("doc_problem"):
+        no_doc = not b.get("pdf")
+        L.append(f"⚠️ <b>{'No tender document' if no_doc else 'Check the document'}</b>: {html.escape(b['doc_problem'])}."
+                 + (" This card is from the listing row only (title, last date) – EMD, eligibility and specs are unknown."
+                    + (" The bot will send it again once the NIT is attached." if "not attached" in b["doc_problem"] else "")
+                    if no_doc else ""))
     tt = f("tender_type")
     if tt in ("Single", "Limited") or f("single_tender"):
         L.append(f"🎯 <b>{'Limited' if tt == 'Limited' else 'Single'}-tender enquiry</b> – "

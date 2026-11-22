@@ -19,6 +19,39 @@ EMPTY_PAGE_CHARS = 120     # below this a page is treated as an image
 MAX_OCR_PAGES = 10         # bounded cost on the Pi
 
 
+class NotAPdf(Exception):
+    """The link answered with something else - typically an HTML page (a listing, a login or an error)."""
+
+
+def is_pdf(data: bytes) -> bool:
+    return b"%PDF" in data[:1024]
+
+
+def is_pdf_file(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return is_pdf(fh.read(1024))
+    except OSError:
+        return False
+
+
+def save_pdf(data: bytes, dest: Path, url: str = "", content_type: str = "") -> Path:
+    """Write `data` to `dest` only if it really is a PDF; never save an HTML page under a .pdf name."""
+    if not is_pdf(data):
+        head = data[:200].decode("utf-8", "replace").strip().lower()
+        kind = "an HTML page" if "<html" in head or "<!doctype" in head else (content_type or "not a PDF")
+        raise NotAPdf(f"{url or 'link'} returned {kind}, not a PDF")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    return dest
+
+
+def mentions(pages: list[str], ref: str) -> bool:
+    """Does the document carry its own tender / bid number? (Every real IIT ISM and GeM document does.)"""
+    norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())  # noqa: E731 - 'GEM/2026/B/1' vs 'GEM 2026 B 1'
+    return bool(ref) and norm(ref) in norm(" ".join(pages))
+
+
 def page_texts(path: Path) -> list[str]:
     try:
         pages = [clean(p.extract_text() or "") for p in PdfReader(str(path)).pages]

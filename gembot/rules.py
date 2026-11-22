@@ -83,7 +83,10 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
     read_doc = "doc_format" in facts and any(
         k in facts for k in ("end_date", "emd", "emd_required", "emd_exempt", "delivery_days", "bid_number", "summary"))
     if not read_doc:
-        actions.append("Document not read automatically (scanned?) - open the link and check EMD / eligibility")
+        from gembot.sources.iitism import is_document
+        has_doc = row.get("doc_url") and (row.get("source") != "iitism" or is_document(row.get("doc_url")))
+        actions.append("Document not read automatically (scanned?) - open the link and check EMD / eligibility" if has_doc
+                       else "No tender document published yet - get the NIT before deciding (EMD / eligibility unknown)")
     if _v(facts, "licence_signals") and not entity.get("licences"):
         hard = True
         blockers.append("Item needs a trade licence (drug / petroleum / scrap)")

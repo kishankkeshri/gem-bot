@@ -167,9 +167,13 @@ def main() -> None:
             continue
         rows_by_source.append(rows)
 
+    # Institute tenders already carded without an NIT: when the document appears later, read it and card again.
+    nit_missing = {v["key"] for v in state.load()["bids"].values()
+                   if v.get("key", "").startswith("iitism:") and not iitism.is_document(v.get("doc_url"))}
     todo = [r for rows in rows_by_source for r in rows
             if not (r["listing_end_date"] and r["listing_end_date"] < today)
-            and (args.all or f"{r['source']}:{r['external_id']}" not in seen)]
+            and (args.all or f"{r['source']}:{r['external_id']}" not in seen
+                 or (f"{r['source']}:{r['external_id']}" in nit_missing and r["doc_url"]))]
     if stream:
         cards.tg(need("TELEGRAM_BOT_TOKEN"), "sendMessage", chat_id=need("TELEGRAM_CHAT_ID"), parse_mode="HTML",
                  text=cards.start_message(len(todo), today, failures))
@@ -181,6 +185,7 @@ def main() -> None:
             print(f"  [{len(bids) + 1}/{len(todo)}] {row['external_id']} {row['title'][:50]}", flush=True)
             try:
                 b = analyse(row, http, entities, today, closing_days)
+                b["nit_update"] = key in nit_missing and bool(row["doc_url"])
                 # Never drop: a missed bid costs more than an extra card. Just label it.
                 b["region_confirmed"] = in_region(b["facts"], row, geo)
                 if not b["region_confirmed"]:
@@ -300,12 +305,19 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
 def analyse(row: dict, http: PoliteSession, entities: list[dict], today: date, closing_days: int) -> dict:
     facts: dict = {}
     path = None
+    doc_problem = iitism.doc_problem(row["doc_url"] or row.get("portal_url")) if row["source"] == "iitism" else None
+    if row["source"] == "iitism" and not doc_problem and not row["doc_url"].lower().split("?")[0].endswith(".pdf"):
+        doc_problem = f"the NIT is a {row['doc_url'].rsplit('.', 1)[-1].upper()} file – not read, open it from the link"
     if row["doc_url"] and (row["source"] == "gem" or row["doc_url"].lower().split("?")[0].endswith(".pdf")):
         path = DATA / "pdfs" / f"{row['source']}_{row['external_id'].replace('/', '_')}.pdf"
+        if path.exists() and not pdf.is_pdf_file(path):
+            path.unlink()  # an HTML page saved under a .pdf name by an older version
         if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(http.get(row["doc_url"]).content)
+            r = http.get(row["doc_url"])
+            pdf.save_pdf(r.content, path, row["doc_url"], r.headers.get("Content-Type", ""))
         pages = pdf.page_texts(path)
+        if not pdf.mentions(pages, row["external_id"]):
+            doc_problem = f"the document does not mention {row['external_id']} – it may be the wrong file, check before relying on it"
         (DATA / "text").mkdir(parents=True, exist_ok=True)
         (DATA / "text" / (path.stem + ".txt")).write_text("\n\f\n".join(pages))
         facts = parse_static.parse(pages, pdf.alt_page_texts(path))
@@ -333,7 +345,7 @@ def analyse(row: dict, http: PoliteSession, entities: list[dict], today: date, c
     evidence = "\n".join(f"{k}{' (AI)' if v.get('by') == 'ai' else ''}: p.{v['page']} {v['quote']}" for k, v in facts.items()
                          if isinstance(v, dict) and v.get("quote") and not k.endswith("_signals"))
     return {
-        "row": row, "facts": facts, "by_entity": by_entity, "pdf": path, "best": best, "end": end,
+        "row": row, "facts": facts, "by_entity": by_entity, "pdf": path, "best": best, "end": end, "doc_problem": doc_problem,
         "days_left": (end - today).days if end else None, "evidence": evidence[:3000],
         "f": lambda k, _f=facts: (str(_f[k]["value"]) if k in _f and _f[k]["value"] not in (True, None) else
                                   ("Yes" if k in _f and _f[k]["value"] is True else None)),
