@@ -1,0 +1,13 @@
+# Who the bot works for first (owner, 1 Dec 2026):
+#   * IIT (ISM) Dhanbad - every bid gets a card (even RED, so you see why), from its own tenders page or GeM.
+#   * Every other Dhanbad buyer - only LOW-VALUE bids get a card: a small first order, small ePBG.
+#   * Money: no EMD paid up front. The card's 💰 line says which honest route avoids it (gembot/emd.py).
+sources: [iitism]
+buyers:
+  - 'IIT\s*\(?\s*ISM'
+  - 'Indian School of Mines'
+  - 'Indian Institute of Technology\s*\(?\s*Indian School'
+  - '@iitism\.ac\.in'
+# Bids from other buyers above this estimated value get no card. When only the EMD is known the
+# value is taken as EMD / 5% (the lowest it can be), so a bid is dropped only when it is surely bigger.
+other_max_value_inr: 1000000

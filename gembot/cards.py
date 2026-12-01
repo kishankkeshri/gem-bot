@@ -63,24 +63,25 @@ def size_line(b: dict) -> str:
     return "size not stated"
 
 
-def emd_exemption(b: dict, entities: dict) -> str:
-    a = b["best"]
-    ent = entities.get(a["entity"], {})
-    if not b["f"]("emd") and (b["f"]("emd_required") == "No" or b["f"]("emd_exempt")):
-        return "✅ no EMD in this bid"
-    if not b["f"]("emd"):
-        return "❔ EMD not stated"
-    if b["f"]("emd_exemption_allowed") == "No":
-        return "❌ no exemption in this tender – everyone pays"
-    makers = b["facts"].get("mse_emd_makers_only")
-    if makers and ent.get("role_for_goods") != "manufacturer" and a["kind"] != "services":
-        return f"❌ only MSE makers / service providers (p.{makers['page']}) – resellers pay"
-    if a["kind"] == "services" and ent.get("mse"):
-        return "✅ MSE exemption likely (service bid) – upload Udyam"
-    if ent.get("role_for_goods") == "manufacturer" and ent.get("mse"):
-        return "✅ MSE exemption likely (manufacturer)"
-    note = " (doc mentions exemption – check if traders allowed)" if b["f"]("emd_mse_exempt_text") else ""
-    return f"❌ not for resellers on goods – you pay{note}"
+def emd_lines(b: dict) -> list[str]:
+    """The money question first: which route avoids EMD, the steps it takes, and the cost after winning."""
+    from gembot import emd
+    r = b["best"].get("emd")
+    if not r:
+        return []
+    L = [f"💸 {html.escape(r['headline'])}"]
+    if not r["money_in"]:
+        for st in r["steps"][:3]:
+            L.append(f"   • {html.escape(st[:170])}")
+    for w in r["why"][:2]:
+        L.append(f"   <i>{html.escape(w[:150])}</i>")
+    nic = b["facts"].get("nic_suggestion")
+    if nic and r["code"] in ("service", "maker", "ask"):
+        L.append(f"   <i>NIC {html.escape(nic['value'])} is an AI suggestion – confirm on udyamregistration.gov.in</i>")
+    pb = emd.epbg_note(b["facts"])
+    if pb:
+        L.append(f"   ⚠️ {html.escape(pb)}")
+    return L
 
 
 def _short_specs(s: str, limit: int = 220) -> str:
@@ -128,7 +129,8 @@ def card(b: dict, entities: dict, today: date) -> str:
     place = " ".join(x for x in [f("consignee_pin"), b["row"].get("location")] if x)
     qty = f" · Qty {f('qty')}" if f("qty") else ""
 
-    L = [f"{EMOJI[a['rating']]} <b>{a['rating']}</b> · {html.escape(ent_name)} · {when}",
+    L = [("🎯 <b>IIT ISM</b> · " if b.get("focus") else "")
+         + f"{EMOJI[a['rating']]} <b>{a['rating']}</b> · {html.escape(ent_name)} · {when}",
          f"<b>{html.escape(item(b)[:140])}</b>{qty}"]
     if b.get("nit_update"):
         L.insert(0, "📄 <b>NIT now published</b> for a tender you already got – this card is from the document")
@@ -152,7 +154,7 @@ def card(b: dict, entities: dict, today: date) -> str:
         f"📅 Start {_d(f('start_date'))} · End <b>{_d(f('end_date') or b['end'])}</b> · Opens {_d(f('opening_date'))}",
         f"💰 EMD <b>{html.escape(rupees(f('emd')) if f('emd') else ('Nil' if f('emd_required') == 'No' else 'not stated'))}</b>"
         + (f" total for {f('emd_schedules')} schedules" if f("emd_schedules") else "") + f" · {size_line(b)}",
-        f"🏷 MSE EMD exemption: {emd_exemption(b, entities)}",
+        *emd_lines(b),
         f"🇮🇳 Local (MII) pref: {yn(f('mii_preference')) if f('mii_preference') else ('ℹ️ mentioned' if f('local_pref_signals') else yn(None))} · MSE pref: {yn(f('mse_preference'))}",
         f"📋 Exp/turnover relax – MSE: {yn(f('mse_relax'))} · Startup: {yn(f('startup_relax'))}",
     ]
@@ -195,8 +197,6 @@ def card(b: dict, entities: dict, today: date) -> str:
         extra.append(f"turnover ≥ {rupees(f('turnover_min'))}")
     if f("delivery_days"):
         extra.append(f"delivery {f('delivery_days')} days")
-    if f("epbg_pct"):
-        extra.append(f"PBG {f('epbg_pct')}%")
     if extra:
         L.append("📌 " + " · ".join(extra))
     if a["blockers"]:

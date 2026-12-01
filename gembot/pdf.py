@@ -97,3 +97,17 @@ def _ocr(path: Path, page_indexes: list[int]) -> dict[int, str]:
                 out[i] = clean(r.stdout)
                 img.unlink()
     return out
+
+
+def links(path: Path) -> list[str]:
+    """Every hyperlink in the PDF, in page order (GeM bids link the buyer's ATC, spec and corrigendum files)."""
+    out: list[str] = []
+    try:
+        for page in PdfReader(str(path)).pages:
+            for a in page.get("/Annots") or []:
+                uri = (a.get_object().get("/A") or {}).get("/URI")
+                if uri and str(uri) not in out:
+                    out.append(str(uri))
+    except Exception:  # noqa: BLE001 - a damaged PDF simply has no readable links
+        pass
+    return out

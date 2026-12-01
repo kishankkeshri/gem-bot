@@ -113,3 +113,50 @@ def fill(pages: list[str], facts: dict, cache: Path) -> tuple[dict, Optional[str
             v = True
         new[k] = {"value": v, "page": page, "quote": f"...{quote}...", "by": "ai"}
     return new, out.get("summary"), out.get("model")
+
+
+NIC_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "code": {"type": "STRING", "description": "NIC-2008 5-digit sub-class code"},
+        "title": {"type": "STRING", "description": "official NIC-2008 description of that code"},
+        "activity": {"type": "STRING", "enum": ["manufacturing", "services", "trading"]},
+        "own_make_possible": {"type": "BOOLEAN", "description": "true only if a small Indian firm could genuinely make / assemble this item itself and sell it under its own brand (or render this service itself). false for a named brand's product or model, proprietary or licensed software, specialised imported instruments, or anything only the OEM can supply"},
+        "reason": {"type": "STRING", "description": "one short line why"},
+    },
+    "required": ["code", "title", "activity", "own_make_possible", "reason"],
+}
+
+
+def suggest_nic(item: str, kind: str, cache: Path) -> Optional[dict]:
+    """The Udyam NIC-2008 code a firm needs to claim MSE status *as the maker / service provider* of this item.
+    Advice only (shown as 'suggested - check on the Udyam portal'); cached per item text."""
+    key = _norm(f"{kind} {item}")[:200]
+    book = json.loads(cache.read_text()) if cache.exists() else {}
+    if key in book:
+        return book[key]
+    want = "manufacturing (Section C) code for MAKING" if kind == "goods" else "services code for PROVIDING"
+    prompt = (f"Indian Udyam registration uses NIC-2008 codes. Give the single best 5-digit NIC-2008 {want} this "
+              f"government purchase item (not a trading/wholesale code), and judge honestly whether a small Indian "
+              f"firm could itself be the maker / service provider of exactly this item:\n{item[:600]}")
+    body = {"contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json", "responseSchema": NIC_SCHEMA}}
+    for model in _models():
+        try:
+            r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                              headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"]}, json=body, timeout=60)
+        except requests.RequestException:
+            continue
+        if r.status_code != 200:
+            continue
+        try:
+            out = json.loads("".join(p.get("text", "") for p in r.json()["candidates"][0]["content"]["parts"]))
+        except (KeyError, ValueError):
+            continue
+        if not re.fullmatch(r"\d{4,5}", str(out.get("code", ""))):
+            return None
+        book[key] = out
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(book, indent=1))
+        return out
+    return None

@@ -8,6 +8,10 @@ entities:
     mse: true
     dpiit_startup: false
     role_for_goods: reseller          # reseller | manufacturer
+    udyam_activity: manufacturing     # manufacturing | services (Udyam major activity)
+    udyam_nic_editable: true          # NIC codes can be added on the Udyam portal when a bid needs one
+    no_upfront_money: true            # bids needing EMD money with no exemption route are RED
+    own_brands: []                    # brands you sell as OEM on GeM
     nic_codes: [4610, 4649, 4651]
     past_govt_orders: []              # [{value_inr, completed_on, category}]
     avg_turnover_3y_inr: 0

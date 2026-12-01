@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
 
+from gembot import emd
 from gembot.parse_static import inr
 
 ORDER = {"GREEN": 0, "AMBER": 1, "RED": 2, "SKIP": 3}
@@ -89,7 +90,7 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
                        else "No tender document published yet - get the NIT before deciding (EMD / eligibility unknown)")
     if _v(facts, "licence_signals") and not entity.get("licences"):
         hard = True
-        blockers.append("Item needs a trade licence (drug / petroleum / scrap)")
+        blockers.append("Needs a licence you don't hold (drug / petroleum / scrap / IRDA insurer)")
     if _v(facts, "electrical_signals") and "electrical_contractor" not in entity.get("licences", []):
         hard = True
         blockers.append("Electrical installation: needs an electrical contractor licence")
@@ -104,21 +105,22 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
                 (_v(facts, "startup_relax") == "Yes" and entity.get("dpiit_startup"))):
             actions.append(f"Experience asked: {_v(facts, 'experience')[:120]}")
 
-    # ── EMD ────────────────────────────────────────────────────────────────
-    emd_amt = inr(_v(facts, "emd")) if _v(facts, "emd") else None
-    emd_req = _v(facts, "emd_required")
-    if read_doc and not (emd_req or emd_amt or _v(facts, "emd_exempt")):
-        actions.append("EMD not stated - confirm in document")
-    if not emd_amt and (emd_req == "No" or _v(facts, "emd_exempt")):
-        reasons.append("No EMD")
-    elif emd_amt:
-        exempt = entity.get("mse") and (kind == "services" or entity.get("role_for_goods") == "manufacturer")
-        if _v(facts, "emd_exemption_allowed") == "No":
-            exempt = False
-        if exempt:
-            reasons.append(f"EMD Rs {emd_amt:,.0f}, MSE exemption likely ({kind}) - upload Udyam")
+    # ── EMD: the owner puts no money in up front (gembot/emd.py) ──────────
+    r = emd.finish(emd.route(facts, kind, entity, read_doc), facts)
+    if r["money_in"] and entity.get("no_upfront_money"):
+        hard = True
+        blockers.insert(0, r["headline"].lstrip("❌ ").strip())
+    elif r["money_in"]:
+        actions.append(r["headline"].lstrip("❌ ").strip())
+    elif r["code"] == "none":
+        reasons.append("No EMD – no money in")
+    elif r["code"] in ("service", "maker", "ask"):
+        if r["steps"] and not r["headline"].startswith("✅"):
+            actions[:0] = r["steps"]  # Udyam update / confirm with buyer: the first thing to do
         else:
-            actions.append(f"Arrange EMD Rs {emd_amt:,.0f} (resellers get no MSE exemption on goods)")
+            reasons.append(r["headline"].lstrip("✅ ").strip())
+    elif r["code"] == "unknown" and read_doc:
+        actions.append("EMD not stated - confirm in document")
 
     # ── OEM authorisation ──────────────────────────────────────────────────
     make = _v(facts, "make")
@@ -157,13 +159,13 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
     if entity["id"] == "A" and not entity.get("gem_profile_complete") and _v(facts, "doc_format") == "GeM bid":
         actions.append("Finish GeM profile (Beneficial Ownership)")
 
-    if _v(facts, "mse_preference") == "Yes" and entity.get("mse") and (kind == "services" or entity.get("role_for_goods") == "manufacturer"):
+    if _v(facts, "mse_preference") == "Yes" and entity.get("mse") and (kind == "services" or r["code"] == "maker"):
         reasons.append("MSE purchase preference applies")
 
     rating = "RED" if hard else ("AMBER" if actions else "GREEN")
     if end and (end - today).days <= closing_days:
         reasons.insert(0, f"Closes in {(end - today).days} day(s)")
-    return {"entity": entity["id"], "rating": rating, "kind": kind,
+    return {"entity": entity["id"], "rating": rating, "kind": kind, "emd": r,
             "reasons": reasons[:3], "blockers": blockers, "actions": actions}
 
 

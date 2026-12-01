@@ -21,7 +21,7 @@ import warnings
 
 warnings.filterwarnings("ignore", message=".*OpenSSL.*")
 
-from gembot import cards, extract_ai, parse_static, pdf, report, rules, state, store  # noqa: E402
+from gembot import cards, emd, extract_ai, parse_static, pdf, report, rules, state, store  # noqa: E402
 from gembot.http import PoliteSession
 from gembot.sources import gem, iitism  # noqa: E402
 
@@ -32,6 +32,7 @@ SOURCES = {"iitism": iitism, "gem": gem}
 # so the budget mostly goes to free-form institute documents.
 AI_BUDGET = int(os.environ.get("AI_MAX_CALLS", "40"))
 REFRESH = False
+FOCUS: "dict | None" = None  # config/focus.yaml, set in main()
 
 
 def in_region(facts: dict, row: dict, geo: dict) -> bool:
@@ -107,6 +108,9 @@ def main() -> None:
                          float(os.environ.get("HTTP_MIN_DELAY_SECONDS", "3")))
     entities = yaml.safe_load((ROOT / "config/entities.yaml").read_text())["entities"]
     geo = yaml.safe_load((ROOT / "config/geo.yaml").read_text())
+    focus = yaml.safe_load((ROOT / "config/focus.yaml").read_text())
+    global FOCUS
+    FOCUS = focus
     today = date.today()
 
     if args.probe:
@@ -147,7 +151,7 @@ def main() -> None:
                 continue
             sent_numbers.add(n)
             batch.append(b)
-        batch.sort(key=lambda b: (rules.ORDER[b["best"]["rating"]], b["days_left"] if b["days_left"] is not None else 999))
+        batch.sort(key=lambda b: (not b.get("focus"), rules.ORDER[b["best"]["rating"]], b["days_left"] if b["days_left"] is not None else 999))
         if batch:
             send_cards(batch, entities, today, failures, closing_days, header=False)
         pending = []
@@ -194,6 +198,13 @@ def main() -> None:
                         print(f"    outside region (PIN {b['f']('consignee_pin')}) - no card", flush=True)
                         seen.add(key)
                         continue
+                b["focus"] = is_focus(row, b["facts"], focus)
+                if not b["focus"]:
+                    v = bid_value(b["facts"])
+                    if v and v > focus["other_max_value_inr"]:
+                        print(f"    not IIT ISM and ~Rs {v:,.0f} > Rs {focus['other_max_value_inr']:,} - no card", flush=True)
+                        seen.add(key)
+                        continue
                 bids.append(b)
                 pending.append(b)
             except Exception as e:  # noqa: BLE001
@@ -217,7 +228,7 @@ def main() -> None:
         seen_numbers.add(n)
         unique.append(b)
     bids = unique
-    bids.sort(key=lambda b: (rules.ORDER[b["best"]["rating"]], b["days_left"] if b["days_left"] is not None else 999))
+    bids.sort(key=lambda b: (not b.get("focus"), rules.ORDER[b["best"]["rating"]], b["days_left"] if b["days_left"] is not None else 999))
 
     xlsx = DATA / "reports" / f"bids_{today:%Y-%m-%d}.xlsx"
     if bids or not xlsx.exists():  # a run with nothing new must not wipe today's report
@@ -263,7 +274,8 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
     # Every bid gets a card (RED last, already sorted). RED_AS_LIST=1 folds REDs into one summary message.
     red_as_list = os.environ.get("RED_AS_LIST", "0") == "1"
     hide_red = os.environ.get("HIDE_RED", "0") == "1"  # only bids you might be eligible for get a card
-    worth = [b for b in bids if not ((red_as_list or hide_red) and b["best"]["rating"] == "RED")]
+    # IIT ISM (focus) bids always get a card, RED too, so the reason is visible
+    worth = [b for b in bids if b.get("focus") or not ((red_as_list or hide_red) and b["best"]["rating"] == "RED")]
     for b in worth[:max_cards]:
         key = f"{b['row']['source']}:{b['row']['external_id']}"
         sid = state.short_id(key)
@@ -291,7 +303,7 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
         _t.sleep(1.1)  # Telegram allows ~1 message/second per chat
     if len(worth) > max_cards:
         cards.tg(token, "sendMessage", chat_id=chat, text=f"… {len(worth) - max_cards} more bids not shown (MAX_CARDS={max_cards}).")
-    reds = [b for b in bids if b["best"]["rating"] == "RED"]
+    reds = [b for b in bids if b["best"]["rating"] == "RED" and not b.get("focus")]
     if reds and red_as_list and not hide_red and not REFRESH:
         for text in cards.red_list(reds):
             cards.tg(token, "sendMessage", chat_id=chat, parse_mode="HTML", disable_web_page_preview="true", text=text)
@@ -300,6 +312,50 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
         cards.tg(token, "sendMessage", chat_id=chat,
                  text=f"⚠️ {len(failed)} card(s) could not be sent - see data/last_run.log")
     state.save(st)
+
+
+ATTACHMENT_HINTS = ("fulfilment.gem.gov.in/contract/slafds", "/buyer_documents/", "/upload_nas/", "/bid/documentdownload/")
+MAX_ATTACHMENTS = 6
+
+
+def attachments(path: Path, http: PoliteSession) -> tuple[list[str], list[str]]:
+    """Download and read the buyer-uploaded files a GeM bid links to. -> (pages, labels like 'ATC p.2')."""
+    pages, labels = [], []
+    urls = [u for u in pdf.links(path) if any(h in u for h in ATTACHMENT_HINTS)
+            and ("slafds" in u or u.lower().split("?")[0].endswith(".pdf"))][:MAX_ATTACHMENTS]  # not the Excel BOQs
+    for i, url in enumerate(urls, 1):
+        dest = path.with_name(f"{path.stem}_att{i}.pdf")
+        name = "ATC" if "slafds" in url else ("spec" if "buyer_documents" in url else f"attachment {i}")
+        try:
+            if not dest.exists():
+                r = http.get(url)
+                pdf.save_pdf(r.content, dest, url, r.headers.get("Content-Type", ""))
+            ap = pdf.page_texts(dest)
+        except Exception as e:  # noqa: BLE001 - one unreadable attachment must not lose the bid
+            print(f"    attachment {i} not read: {e.__class__.__name__}: {str(e)[:80]}", flush=True)
+            continue
+        (DATA / "text" / (dest.stem + ".txt")).write_text("\n\f\n".join(ap))
+        pages += ap
+        labels += [f"{name} p.{j}" for j in range(1, len(ap) + 1)]
+    return pages, labels
+
+
+def is_focus(row: dict, facts: dict, focus: dict) -> bool:
+    """The buyer the owner is going after first (IIT ISM) - whichever portal the bid came from."""
+    import re as _re
+    text = " ".join(str(x) for x in (row.get("org"), row.get("buyer_account"), row.get("title"),
+                                       (facts.get("org") or {}).get("value"), (facts.get("consignee") or {}).get("value"),
+                                       (facts.get("buyer_email") or {}).get("value")) if x)
+    return row["source"] in focus.get("sources", []) or any(_re.search(p, text, _re.I) for p in focus.get("buyers", []))
+
+
+def bid_value(facts: dict) -> "float | None":
+    """Estimated value, else a cautious upper guess from EMD (EMD is 2-5% of value)."""
+    v = parse_static.inr(facts["est_value"]["value"]) if facts.get("est_value") else None
+    if v:
+        return v
+    e = parse_static.inr(facts["emd"]["value"]) if facts.get("emd") else None
+    return e / 0.05 if e else None
 
 
 def analyse(row: dict, http: PoliteSession, entities: list[dict], today: date, closing_days: int) -> dict:
@@ -321,6 +377,20 @@ def analyse(row: dict, http: PoliteSession, entities: list[dict], today: date, c
         (DATA / "text").mkdir(parents=True, exist_ok=True)
         (DATA / "text" / (path.stem + ".txt")).write_text("\n\f\n".join(pages))
         facts = parse_static.parse(pages, pdf.alt_page_texts(path))
+        # Deep read: the buyer's own attachments (ATC, specs, annexures, corrigenda) often carry the
+        # EMD / MSE / Udyam conditions that decide whether money has to go in.
+        deep = FOCUS is None or is_focus(row, facts, FOCUS) or (
+            bool(facts.get("emd")) and (bid_value(facts) or 0) <= FOCUS["other_max_value_inr"])
+        att_pages, att_labels = attachments(path, http) if deep else ([], [])
+        if att_pages:
+            for k, v in parse_static._common(att_pages).items():
+                if v and k not in facts:
+                    facts[k] = dict(v, doc=att_labels[v["page"] - 1].rsplit(" p.", 1)[0],
+                                    page=int(att_labels[v["page"] - 1].rsplit(" p.", 1)[1]))
+        labels = [f"bid p.{i}" for i in range(1, len(pages) + 1)] + att_labels
+        clause_list = emd.clauses(pages + att_pages, labels)
+        if clause_list:
+            facts["emd_clauses"] = {"value": " | ".join(clause_list)[:2500], "page": 0, "quote": ""}
         if facts.get("doc_format", {}).get("value") == "Institute RFQ":
             facts.pop("item", None)  # the listing title is more reliable than a guessed subject line
         for k, v in parse_static.make_model_from_title(row["title"]).items():
@@ -333,6 +403,19 @@ def analyse(row: dict, http: PoliteSession, entities: list[dict], today: date, c
             facts.update(new)
             if summary:
                 facts["summary"] = {"value": summary, "page": 0, "quote": "", "by": model}
+
+    if extract_ai.enabled():
+        it = (facts.get("item") or {}).get("value") or row["title"]
+        kind = rules.bid_kind(facts, row.get("category", ""), row["title"])
+        if kind in ("goods", "services") and (facts.get("emd") or facts.get("emd_required", {}).get("value") != "No"):
+            desc = f"{row['title']} | {it}" + (f" | make {facts['make']['value']}" if facts.get("make") else "") \
+                + (f" | {facts['summary']['value']}" if facts.get("summary") else "")
+            n = extract_ai.suggest_nic(desc, kind, DATA / "ai" / "nic2.json")
+            if n:
+                facts["nic_suggestion"] = {"value": str(n["code"]), "title": n.get("title", ""), "page": 0,
+                                           "quote": f"suggested NIC for {kind}: {n.get('title', '')}", "by": "ai"}
+                if n.get("own_make_possible") is False:
+                    facts["not_own_make"] = {"value": True, "page": 0, "quote": n.get("reason", "")[:200], "by": "ai"}
 
     # The listing title also carries signals ("SITC of feeder panels", "canteen services").
     for k, v in parse_static._common([row["title"]]).items():

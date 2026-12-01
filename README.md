@@ -8,6 +8,8 @@ It gives advice only. It never logs in, bids, pays, signs or messages anyone. Ev
 - **Collects** new tenders each morning from public listing pages (rate-limited, identifies itself, respects `robots.txt`; never bypasses captchas).
 - **Reads** the tender PDF (`pdftotext`, OCR fallback) and extracts EMD, ePBG, end date, MSE / startup relaxation, OEM authorisation, turnover and experience criteria, consignee location, and goods vs service vs works.
 - **Rates** each bid per firm **GREEN / AMBER / RED** with a deterministic rules engine, e.g. "trader on a goods bid pays EMD", "works tender needs completed similar work orders", "drug / fuel / scrap needs a licence".
+- **Finds a no-money route:** for every bid it reads the bid PDF *and every buyer attachment* (ATC, specs, annexures; scanned ones OCR'd) for EMD / MSE / Udyam clauses, then says how to bid without paying EMD: no EMD, a Bid Security Declaration, MSE exemption as service provider, or as maker of the goods after adding the right NIC code to Udyam. Resellers of another brand are traders and get no exemption, so the card says "pay" there.
+- **Focus:** IIT (ISM) Dhanbad bids always get a card; other buyers' bids only when small (`config/focus.yaml`).
 - **Shows its work:** every fact comes with the page and line it was read from, or says `not stated`. No guessing.
 - **Sends** one Telegram digest plus one card per bid. Source outages are reported, never skipped silently.
 

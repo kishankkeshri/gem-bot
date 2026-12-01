@@ -240,7 +240,7 @@ def make_model_from_title(title: str) -> dict:
 def _common(p: list[str]) -> dict:
     return {
         "works_signals": _has(p, r"bidding capacity|civil work|construction of|renovation|similar (?:nature of )?works? (?:completed|executed)"),
-        "licence_signals": _has(p, r"drug licen[cs]e|wholesale drug|pharmac|medicine|petroleum|diesel|\bfuel\b|\bscrap\b|explosive licen[cs]e"),
+        "licence_signals": _has(p, r"drug licen[cs]e|wholesale drug|pharmac|medicine|petroleum|diesel|\bfuel\b|\bscrap\b|explosive licen[cs]e|\bIRDAI?\b"),
         "electrical_signals": _has(p, r"electrical (?:contractor )?licen[cs]e|feeder panel|sub-?station|\bHT\b panel|\bLT\b panel|cabling work"),
         "food_signals": _has(p, r"\bcanteen\b|catering|mess services|FSSAI"),
         "software_licence": _has(p, r"software licen[cs]e|perpetual licen[cs]e|subscription licen[cs]e|LCA Software|\bsoftware\b.{0,30}licen[cs]e"),
@@ -252,7 +252,11 @@ def _common(p: list[str]) -> dict:
         # GeM boilerplate mentions it in passing ("other than EMD and signed Integrity Pact"); flag only real asks
         "integrity_pact": _has(p, r"copy of signed integrity pact|\(Integrity Pact\)[^.]{0,80}rejected|Integrity Pact (?:is|shall be) (?:mandatory|required)"),
         "single_tender": _has(p, r"Single Tender Enquiry|\bSTE\b|Proprietary Article Certificate[^.]{0,40}enclosed"),
-        "mse_emd_makers_only": _has(p, r"(?:must|should) be offering goods manufactured by themselves|acting as an agent for some other vendor|exemption[^.]{0,60}not (?:be )?(?:granted|applicable)[^.]{0,40}(?:traders|resellers|agents)"),
+        "mse_emd_makers_only": _has(p, r"(?:must|should) be offering goods manufactured by themselves|acting as an agent for some other vendor|exemption[^.]{0,60}not (?:be )?(?:granted|applicable)[^.]{0,40}(?:traders|resellers|agents)|only manufacturers for goods and Service Providers"),
+        # Money-free routes and their opposite (see gembot/emd.py)
+        "bid_security_declaration": _has(p, r"Bid Security Declaration (?:in lieu of|instead of)|(?:supported by|submit|accept\w*)[^.]{0,30}Bid Security Declaration|Bid Security Declaration (?:shall|will) be accepted"),
+        "emd_no_exemption": _has(p, r"no (?:EMD )?exemption (?:from (?:EMD|Earnest Money|bid security) )?(?:shall|will|is) (?:be )?(?:granted|given|allowed|admissible)|EMD exemption (?:is )?not (?:allowed|applicable|admissible)|exemption from (?:EMD|Earnest Money|bid security) (?:is |shall )?not (?:be )?(?:allowed|applicable|admissible|granted) to any"),
+        "udyam_nic_required": _has(p, r"Udyam (?:Certificate|Registration)[^.]{0,60}NIC code|NIC code[^.]{0,60}(?:same|similar|relevant)[^.]{0,30}(?:item|category|product)"),
         "training": _has(p, r"provide training|training (?:to|of) (?:the )?(?:designated )?(?:staff|users)"),
         "inspection_by_buyer": _has(p, r"Institute authority will inspect|pre-?dispatch inspection|joint inspection"),
         "installation": _has(p, r"Supply\s*(?:&|and)\s*Installation|\bSITC\b|installation,? testing and commissioning"),
