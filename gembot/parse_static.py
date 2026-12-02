@@ -141,7 +141,7 @@ def _parse_gem(p: list[str]) -> dict:
         "docs_required": _find(p, r"Document required from seller\s*(.+?)(?=\s*\*\s*In case|\s*\?|\s*/\s*Do you want)"),
         "turnover_min": _find(p, r"Minimum Average Annual Turnover of the bidder\s*(?:\([^)]*\))?\s*([\d.,]+\s*(?:Lakh|Crore)?)"),
         "oem_turnover_min": _find(p, r"OEM Average Turnover\s*(?:\([^)]*\))?\s*([\d.,]+\s*(?:Lakh|Crore)?)"),
-        "experience_years": _find(p, r"Years of Past Experience Required[^/\d]{0,60}?(\d+)\s*Year"),
+        "experience_years": _find(p, r"Years of Past Experience Required(?: for same/similar \w+)?[^/\d]{0,60}?(\d+)\s*Year"),
         "past_performance_pct": _find(p, r"Past Performance\s*(\d+)\s*%"),
         "bid_type": _find(p, r"Type of Bid\s*(.+?)\s*/"),
         "emd_required": _find(p, r"EMD Detail\s*/?\s*(?:Advisory Bank\s*)?.{0,40}?Required\s*(Yes|No)"),
@@ -239,9 +239,14 @@ def make_model_from_title(title: str) -> dict:
 
 def _common(p: list[str]) -> dict:
     return {
-        "works_signals": _has(p, r"bidding capacity|civil work|construction of|renovation|similar (?:nature of )?works? (?:completed|executed)"),
-        "licence_signals": _has(p, r"drug licen[cs]e|wholesale drug|pharmac|medicine|petroleum|diesel|\bfuel\b|\bscrap\b|explosive licen[cs]e|\bIRDAI?\b"),
-        "electrical_signals": _has(p, r"electrical (?:contractor )?licen[cs]e|feeder panel|sub-?station|\bHT\b panel|\bLT\b panel|cabling work"),
+        # GeM installation boilerplate says "minor civil works for the completion of the installation" - not a works tender
+        "works_signals": _has(p, r"bidding capacity|(?<!minor )civil works?\b|construction of|renovation|similar (?:nature of )?works? (?:completed|executed)"),
+        # Not the buyer's name ("Ministry Of Petroleum", "Bharat Petroleum Depot"), a taxi's "Fuel Type Diesel"
+        # or the MII boilerplate "Department of Pharmaceuticals": only goods that really need a trade licence
+        "licence_signals": _has(p, r"drug licen[cs]e|wholesale drug|\bmedicines\b|generic medicine|\bchemist\b|\b(?:tablets?|injections?|capsules?|syrup) I\.?P\b|"
+                                   r"supply of (?:diesel|petrol|HSD|fuel|lubricants?|petroleum)|\bHSD\b|petroleum (?:licen[cs]e|products? supply)|"
+                                   r"\bscrap\b|explosive licen[cs]e|\bIRDAI?\b"),
+        "electrical_signals": _has(p, r"electrical (?:contractor )?licen[cs]e|feeder panel|(?:erection|installation|construction|commissioning) of [^./]{0,40}sub-?station|\bHT\b panel|\bLT\b panel|cabling work"),
         "food_signals": _has(p, r"\bcanteen\b|catering|mess services|FSSAI"),
         "software_licence": _has(p, r"software licen[cs]e|perpetual licen[cs]e|subscription licen[cs]e|LCA Software|\bsoftware\b.{0,30}licen[cs]e"),
         "it_services": _has(p, r"software development|web portal|mobile app(?:lication)? development|website development|data migration|system integration"),
@@ -263,5 +268,7 @@ def _common(p: list[str]) -> dict:
         "payment_days": _find(p, r"[Pp]ayment[^.]{0,140}?within\s*(\d+)\s*days")
         or _month_to_days(_find(p, r"[Pp]ayment[^.]{0,140}?within\s*(?:one|two|three|\w+)?\s*\(?0?(\d)\)?\s*months?")),
         "local_pref_signals": _has(p, r"Class[- ]?I local supplier|local supplier|Make in India|preference to (?:the )?local"),
-        "experience_signals": _has(p, r"similar (?:work|supply|services?).{0,60}(?:80|50|40)\s*%|past experience"),
+        # GeM: "the Bidder or its OEM ... {themselves or through reseller(s)}" may meet experience / past performance
+        "oem_experience_ok": _has(p, r"Bidder or its OEM"),
+        "experience_signals": _has(p, r"similar (?:work|supply|services?).{0,60}(?:80|50|40)\s*%|(?<!Project / )past experience"),
     }

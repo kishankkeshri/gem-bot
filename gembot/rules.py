@@ -141,16 +141,29 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
     relax_ok = (_v(facts, "mse_relax") == "Yes" and entity.get("mse")) or \
                (_v(facts, "startup_relax") == "Yes" and entity.get("dpiit_startup"))
     t_min = inr(_v(facts, "turnover_min")) if _v(facts, "turnover_min") else None
-    exp = _v(facts, "experience_years") or _v(facts, "past_performance_pct") or _v(facts, "experience_signals")
+    # A GeM bid states its filters as fields; its boilerplate ("...Turn Over, Past Performance and
+    # Project / Past Experience etc.") mentions experience in every bid, so text signals count only elsewhere.
+    is_gem = _v(facts, "doc_format") == "GeM bid"
+    exp = _v(facts, "experience_years") or _v(facts, "past_performance_pct") or \
+        (None if is_gem else _v(facts, "experience_signals"))
     if t_min or exp:
         if relax_ok:
-            reasons.append("Turnover/experience relaxed for MSE/startup - upload proof")
+            reasons.append("Turnover/experience relaxed for MSE/startup - upload Udyam")
         elif t_min and t_min > entity.get("avg_turnover_3y_inr", 0):
             hard = True
-            blockers.append(f"Min avg turnover Rs {t_min:,.0f} and no relaxation")
+            blockers.append(f"Min avg turnover Rs {t_min:,.0f}, no MSE relaxation (yours on file: "
+                            f"Rs {entity.get('avg_turnover_3y_inr', 0):,.0f})")
         elif exp and not entity.get("past_govt_orders"):
-            hard = True
-            blockers.append("Past experience required, no relaxation, no past orders")
+            need = ", ".join(x for x in (f"{_v(facts, 'experience_years')} yr" if _v(facts, "experience_years") else "",
+                                         f"{_v(facts, 'past_performance_pct')}% of qty" if _v(facts, "past_performance_pct") else "") if x)
+            if kind == "goods" and _v(facts, "oem_experience_ok"):
+                # GeM: "the Bidder or its OEM ... {themselves or through reseller(s)}" - the OEM's record counts
+                actions.insert(0, f"Experience ({need or 'asked'}), no MSE relaxation - GeM accepts the OEM's govt supply "
+                                  "record: pick an OEM that sold this to govt/PSUs, get its POs + invoices and authorisation")
+            else:
+                hard = True
+                blockers.append(f"Experience ({need or 'asked'}) needed, no MSE relaxation, no past orders"
+                                + (" - services: only your own work counts" if kind == "services" else ""))
     elif _v(facts, "mse_relax") == "Yes":
         reasons.append("MSE relaxation: Yes")
 
