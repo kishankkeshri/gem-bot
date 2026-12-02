@@ -165,6 +165,15 @@ def _parse_gem(p: list[str]) -> dict:
     if mm:
         m = re.search(rx_mm, mm["value"])
         f["make"], f["model"] = dict(mm, value=m.group(1)), dict(mm, value=m.group(2))
+    # "Single Tender Applicable Yes ... List of Seller Organization for participation DOMAIN INDUSTRIAL SOLUTIONS":
+    # GeM lets only the named seller(s) bid (Limited tenders mask the names with ****).
+    rt = _find(p, r"(Single|Limited) Tender Applicable\s*Yes")
+    if rt:
+        f["tender_type"] = rt
+        f["restricted_tender"] = rt
+        f["allowed_sellers"] = _find(p, r"List of Seller Organi[sz]ation for participation\s*(.+?)(?=\s+\d+\.\s|\s*/|$)")
+        if f["allowed_sellers"]:
+            f["allowed_sellers"]["value"] = f["allowed_sellers"]["value"][:120]
     f["pac"] = _has(p, r"PAC Only|Under PAC")  # the PAC *definition* clause is boilerplate in every bid
     f["spec_in_buyer_doc"] = _has(p, r"Buyer Specification Document Download")
     f["spec_text"] = (_find(p, r"Bid Requirement \(Allowed Values\)\s*(.+?)\s*(?:/\s*){2,}Consignees")

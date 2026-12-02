@@ -142,8 +142,10 @@ def card(b: dict, entities: dict, today: date) -> str:
                     if no_doc else ""))
     tt = f("tender_type")
     if tt in ("Single", "Limited") or f("single_tender"):
-        L.append(f"🎯 <b>{'Limited' if tt == 'Limited' else 'Single'}-tender enquiry</b> – "
-                 + ("invited vendors only" if tt == "Limited" else "aimed at one OEM / its dealer"))
+        who = f("allowed_sellers")
+        L.append(f"🚫 <b>{'Limited' if tt == 'Limited' else 'Single'} tender</b> – "
+                 + (f"only {html.escape(who[:80])} may bid" if who and '*' not in who else
+                    ("invited vendors only" if tt == "Limited" else "aimed at one OEM / its dealer")))
     if f("summary"):
         L.append(f"<i>{html.escape(f('summary')[:260])}</i>")
     L += [

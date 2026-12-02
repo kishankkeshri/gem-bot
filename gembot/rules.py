@@ -79,6 +79,10 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
     if tt == "Limited":
         hard = True
         blockers.append("Limited tender: only vendors the buyer invited can bid")
+    elif tt == "Single" and _v(facts, "allowed_sellers") and \
+            entity["name"].lower() not in str(_v(facts, "allowed_sellers")).lower():
+        hard = True
+        blockers.append(f"Single tender: only {_v(facts, 'allowed_sellers')[:70]} may bid")
     elif tt == "Single" or _v(facts, "single_tender"):
         actions.insert(0, "Single-tender enquiry: meant for one OEM / its dealer - worth it only if you hold that OEM's dealer letter")
     read_doc = "doc_format" in facts and any(
