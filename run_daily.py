@@ -116,7 +116,7 @@ def main() -> None:
     if args.probe:
         gem.MAX_PAGES_PER_PLACE = 1
         token = gem._token(http)
-        docs = gem.search(http, "Dhanbad", token)
+        docs = gem.search(http, "Dhanbad", [token])
         DATA.mkdir(exist_ok=True)
         (DATA / "gem_probe.json").write_text(json.dumps(docs, indent=1, default=str))
         print(f"GeM probe OK: {len(docs)} bids on page 1 for 'Dhanbad' -> data/gem_probe.json")

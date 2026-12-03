@@ -62,32 +62,56 @@ class NoResults(Exception):
     """GeM answers HTTP 404 (not an empty list) when a keyword matches no ongoing bid (seen 2026-11-20)."""
 
 
-def search(http: PoliteSession, keyword: str, token: str) -> list[dict]:
-    docs, page = [], 1
-    while page <= MAX_PAGES_PER_PLACE:
-        payload = {"page": page,
-                   "param": {"searchBid": keyword, "searchType": "fullText"},
-                   "filter": {"bidStatusType": "ongoing_bids", "byType": "all", "highBidValue": "",
-                              "byEndDate": {"from": "", "to": ""}, "sort": "Bid-Start-Date-Latest"}}
+PAGE_TRIES = 6  # since ~1 Dec 2026 GeM drops about half of all requests ("Remote end closed connection"),
+                # whatever the pace: retry the one page that failed instead of restarting the keyword
+
+
+def _page(http: PoliteSession, keyword: str, page: int, tok: list) -> dict:
+    payload = {"page": page,
+               "param": {"searchBid": keyword, "searchType": "fullText"},
+               "filter": {"bidStatusType": "ongoing_bids", "byType": "all", "highBidValue": "",
+                          "byEndDate": {"from": "", "to": ""}, "sort": "Bid-Start-Date-Latest"}}
+    last = None
+    for attempt in range(PAGE_TRIES):
         try:
             r = http.post(f"{BASE}/all-bids-data",
-                          data={"payload": json.dumps(payload), "csrf_bd_gem_nk": token},
+                          data={"payload": json.dumps(payload), "csrf_bd_gem_nk": tok[0]},
                           headers={"X-Requested-With": "XMLHttpRequest", "Referer": f"{BASE}/all-bids"}, retries=0)
+            try:
+                data = r.json()
+            except ValueError:
+                _dump(r)
+                raise RuntimeError(f"all-bids-data did not return JSON (HTTP {r.status_code})")
+            if data.get("code") != 200:
+                _dump(r)
+                raise RuntimeError(f"all-bids-data returned code {data.get('code')}")
+            return data["response"]["response"]
         except requests.HTTPError as e:
             if e.response is not None and e.response.status_code == 404:
-                if page == 1:
-                    raise NoResults(keyword) from None
-                break  # ran past the last page
-            raise
+                raise NoResults(keyword) from None
+            last = e
+        except Exception as e:  # noqa: BLE001 - dropped connection, expired token, odd page
+            last = e
+        print(f"[gem] {keyword} page {page}: {last.__class__.__name__} - retry {attempt + 1}/{PAGE_TRIES - 1}", flush=True)
+        time.sleep(5 + 5 * attempt)
+        if attempt % 2 == 1:  # every second failure: a fresh session and form token
+            try:
+                http.s.cookies.clear()
+                tok[0] = _token(http)
+            except Exception as e2:  # noqa: BLE001
+                print(f"[gem] token refresh failed: {e2.__class__.__name__}", flush=True)
+    raise last  # type: ignore[misc]
+
+
+def search(http: PoliteSession, keyword: str, tok: list) -> list[dict]:
+    docs, page = [], 1
+    while page <= MAX_PAGES_PER_PLACE:
         try:
-            data = r.json()
-        except ValueError:
-            _dump(r)
-            raise RuntimeError(f"all-bids-data did not return JSON (HTTP {r.status_code}); saved to data/gem_last_response.txt")
-        if data.get("code") != 200:
-            _dump(r)
-            raise RuntimeError(f"all-bids-data returned code {data.get('code')}")
-        resp = data["response"]["response"]
+            resp = _page(http, keyword, page, tok)
+        except NoResults:
+            if page == 1:
+                raise
+            break  # ran past the last page
         docs += resp.get("docs", [])
         print(f"[gem] {keyword}: page {page}, {len(docs)}/{resp['numFound']}", flush=True)
         if resp["start"] + 10 >= resp["numFound"]:
@@ -99,28 +123,19 @@ def search(http: PoliteSession, keyword: str, token: str) -> list[dict]:
 def fetch(http: PoliteSession, places: list[str], failures: "list[str] | None" = None) -> list[dict]:
     """Search every place. A failing place is retried with a fresh session token, then reported and
     skipped - it never throws away the bids already collected for other places."""
-    token = _token(http)
+    tok = [_token(http)]
     by_id: dict[str, dict] = {}
     failed: list[str] = []
     empty = 0
     in_a_row = 0
     for place in places:
         found = None
-        for attempt in range(2):
-            try:
-                found = search(http, place, token)
-                break
-            except NoResults:
-                found, empty = [], empty + 1
-                break
-            except Exception as e:  # noqa: BLE001 - token expiry shows up as 404/403 or a non-JSON page
-                print(f"[gem] {place}: {e.__class__.__name__}: {e} - new token, retrying", flush=True)
-                time.sleep(20 * (attempt + 1))
-                try:
-                    http.s.cookies.clear()
-                    token = _token(http)
-                except Exception as e2:  # noqa: BLE001
-                    print(f"[gem] token refresh failed: {e2}", flush=True)
+        try:
+            found = search(http, place, tok)
+        except NoResults:
+            found, empty = [], empty + 1
+        except Exception as e:  # noqa: BLE001 - a page failed PAGE_TRIES times: report the place
+            print(f"[gem] {place}: gave up ({e.__class__.__name__}: {str(e)[:80]})", flush=True)
         if found is None:
             failed.append(place)
             in_a_row += 1
