@@ -209,7 +209,8 @@ def main() -> None:
                 pending.append(b)
             except Exception as e:  # noqa: BLE001
                 traceback.print_exc()
-                failures.append(f"{row['external_id']}: could not read document ({e.__class__.__name__})")
+                failures.append(f"{row['external_id']}: could not read document ({e.__class__.__name__}) - retried at the next run")
+                continue  # not marked seen: a download that failed is tried again next run
             seen.add(key)
             if stream and len(pending) >= 20:
                 flush()

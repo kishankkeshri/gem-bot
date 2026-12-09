@@ -231,7 +231,7 @@ def fetch(http: PoliteSession, places: list[str], failures: "list[str] | None" =
     if failed and not by_id:
         raise RuntimeError(f"every search failed ({len(failed)} places)")
     if failed and failures is not None:
-        part = [p for p in failed if p in partial]
+        part = [p for p in failed if p in partial and partial[p].docs]
         failures.append(f"gem: {len(failed)}/{len(places)} searches failed ({', '.join(failed[:8])}"
                         + ("…" if len(failed) > 8 else "") + ")"
                         + (f", partly read: {', '.join(part)}" if part else "") + " - retried at the next run")
