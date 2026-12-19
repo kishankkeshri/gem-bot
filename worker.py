@@ -126,7 +126,7 @@ def collect(job: dict) -> None:
                 gone = isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code < 500
                 dropped += not gone
                 cases.record_file(cid, kind, name, source_url=url, status="failed",
-                                  error="GeM says it does not exist" if gone else "GeM dropped the connection")
+                                  error="nothing found at that link" if gone else "the website dropped the connection")
             except gem_files.TooBig as e:
                 cases.record_file(cid, kind, name, source_url=url, status="unsupported", error=f"{e} – open it yourself")
     if dropped and job["attempts"] < cases.MAX_ATTEMPTS:
