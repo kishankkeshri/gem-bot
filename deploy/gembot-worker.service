@@ -1,0 +1,32 @@
+# Pipeline worker: collects and reads the files of bids you tapped Go ahead on. Only runs when PIPELINE is on.
+[Unit]
+Description=Gem-bot bid pipeline worker
+After=network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/gem-bot
+ExecCondition=/usr/bin/grep -qE "^PIPELINE=(test|live)" /home/pi/gem-bot/.env
+ExecStart=/home/pi/gem-bot/.venv/bin/python -u worker.py
+Restart=always
+RestartSec=30
+# Shares the Pi with Reach: stay small and polite.
+MemoryMax=400M
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/pi/gem-bot/data
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=gembot-worker
+
+[Install]
+WantedBy=multi-user.target

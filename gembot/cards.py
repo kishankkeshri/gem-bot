@@ -52,7 +52,7 @@ def case_lines(t: dict) -> list[str]:
     L = [f"<b>{html.escape(t['title'][:100])}</b>", f"<code>{html.escape(t['bid_ref'])}</code> · {when}",
          f"👉 {html.escape(t['next_action'] or t['state'].capitalize())}"]
     if t["files_missing"]:
-        L.append(f"⚠️ {t['files_missing']} file(s) still missing")
+        L.append(f"⚠️ {t['files_missing']} file(s) not read – see the case's file list")
     return L + [f"/case_{t['id']}"]
 
 

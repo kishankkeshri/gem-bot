@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from gembot import parse_static, pdf, state, store
@@ -18,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CLOSED = ("filed", "dropped", "expired")
 REOPENABLE = ("dropped", "expired")
 GEM_BID = r"GEM/\d{4}/B/\d+"
+MAX_ATTEMPTS = 3
+LEASE_MINUTES = 60  # longer than any one job takes
 
 
 class NotABid(Exception):
@@ -30,7 +33,7 @@ def enabled() -> bool:
 
 
 # ── what a case is made from ────────────────────────────────────────────────
-def _from_pages(pages: list) -> dict:
+def from_pages(pages: list) -> dict:
     """Case fields a bid document states. The GeM number is the document's own, not one it merely mentions."""
     facts = parse_static.parse(pages) if pages else {}
     val = {k: v["value"] for k, v in facts.items() if isinstance(v, dict) and v.get("value")}
@@ -46,7 +49,7 @@ def from_card(sid: str, cards: dict, data: Path = ROOT / "data") -> dict:
     source, _, external = key.partition(":")
     stem = Path(card["pdf"]).stem if card.get("pdf") else ""
     text = data / "text" / f"{stem}.txt"
-    doc = _from_pages(text.read_text().split("\n\f\n") if stem and text.exists() else [])
+    doc = from_pages(text.read_text().split("\n\f\n") if stem and text.exists() else [])
     twin = cards.get(state.short_id(f"gem:{doc['bid_ref']}"), {})  # the same bid's card from the GeM listing
     ids = re.findall(r"/showbidDocument/(\d+)", f"{url} {twin.get('doc_url')}")
     if not ids and stem and doc["bid_ref"]:
@@ -64,7 +67,7 @@ def from_gem_link(gem_id: int) -> dict:
     r = PoliteSession(os.environ.get("HTTP_USER_AGENT", "GemBot/0.1")).get(url, retries=4)
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            doc = _from_pages(pdf.page_texts(pdf.save_pdf(r.content, Path(tmp) / "bid.pdf", url)))
+            doc = from_pages(pdf.page_texts(pdf.save_pdf(r.content, Path(tmp) / "bid.pdf", url)))
         except pdf.NotAPdf:
             raise NotABid("GeM did not return a bid document for that link. Open it in a browser to check.") from None
     if not doc["bid_ref"]:
@@ -94,9 +97,22 @@ def tracker(case_id: "int | None" = None) -> list:
     return store._req("GET", "bid_tracker", params=params)
 
 
+def open_cases() -> list:
+    return store._req("GET", "bid_cases", params={"state": f"not.in.({','.join(CLOSED + ('finalized',))})", "select": "*", "order": "id"})
+
+
+def files(case_id: int) -> list:
+    """The current version of every file of a case."""
+    return store._req("GET", "bid_files", params={"case_id": f"eq.{case_id}", "status": "neq.outdated", "select": "*", "order": "id"})
+
+
 # ── changing ────────────────────────────────────────────────────────────────
 def log(case_id: int, kind: str, **detail) -> None:
     store._req("POST", "bid_case_events", body={"case_id": case_id, "kind": kind, "detail": detail}, prefer="return=minimal")
+
+
+def update(case_id: int, **fields) -> None:
+    store._req("PATCH", "bid_cases", params={"id": f"eq.{case_id}"}, body=fields, prefer="return=minimal")
 
 
 def move(case_id: int, came_from: tuple, to: str, **fields) -> bool:
@@ -139,6 +155,63 @@ def go_ahead(draft: dict) -> "tuple[dict, str]":
         if case["state"] in REOPENABLE and move(case["id"], REOPENABLE, "collecting", drop_reason=None):
             how = "reopened"
         case = find("id", case["id"])
-    if case["state"] == "collecting":  # also repairs a tap cut off between the case and its job
+    # 'collecting' also repairs a tap cut off between the case and its job; a newly learnt id opens the corrigendum
+    if case["state"] == "collecting" or (not made and "gem_id" in missing and case["state"] not in CLOSED):
         enqueue(case["id"], "collect")
     return case, how
+
+
+def record_file(case_id: int, kind: str, name: str, **fields) -> None:
+    """Save what is known about a file. New content becomes a new version; a failed download never hides a good one."""
+    rows = store._req("GET", "bid_files", params={"case_id": f"eq.{case_id}", "kind": f"eq.{kind}", "name": f"eq.{name}",
+                                                  "select": "*", "order": "version.desc", "limit": "1"})
+    old = rows[0] if rows else None
+    if old and old["sha256"] and not fields.get("sha256"):
+        return
+    if old and (not old["sha256"] or old["sha256"] == fields["sha256"]):
+        store._req("PATCH", "bid_files", params={"id": f"eq.{old['id']}"}, body=dict({"error": None}, **fields), prefer="return=minimal")
+        return
+    store._req("POST", "bid_files", prefer="return=minimal",
+               body=dict(fields, case_id=case_id, kind=kind, name=name, version=old["version"] + 1 if old else 1))
+    if old:
+        set_file_status(old["id"], "outdated")
+
+
+def set_file_status(file_id: int, status: str) -> None:
+    store._req("PATCH", "bid_files", params={"id": f"eq.{file_id}"}, body={"status": status}, prefer="return=minimal")
+
+
+# ── the worker's queue ──────────────────────────────────────────────────────
+def _at(minutes: float = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def claim(kinds) -> "dict | None":
+    """Take the next due job, or one whose worker was cut off."""
+    now = _at()
+    rows = store._req("GET", "pipeline_jobs", params={
+        "kind": f"in.({','.join(kinds)})", "order": "run_after.asc,id.asc", "limit": "1", "select": "*",
+        "or": f'(and(status.eq.queued,run_after.lte."{now}"),and(status.eq.running,lease_until.lt."{now}"))'})
+    if not rows:
+        return None
+    got = store._req("PATCH", "pipeline_jobs", prefer="return=representation",
+                     params={"id": f"eq.{rows[0]['id']}", "status": f"eq.{rows[0]['status']}", "attempts": f"eq.{rows[0]['attempts']}"},
+                     body={"status": "running", "attempts": rows[0]["attempts"] + 1, "lease_until": _at(LEASE_MINUTES)})
+    return got[0] if got else None
+
+
+def finish(job: dict, status: str = "done", error: "str | None" = None) -> None:
+    store._req("PATCH", "pipeline_jobs", params={"id": f"eq.{job['id']}"}, prefer="return=minimal",
+               body={"status": status, "error": error, "finished_at": _at()})
+
+
+def postpone(job: dict, minutes: float, error: str, counts: bool, **payload) -> None:
+    """Back to the queue. counts=False: waiting for something, not a failed attempt."""
+    store._req("PATCH", "pipeline_jobs", params={"id": f"eq.{job['id']}"}, prefer="return=minimal",
+               body={"status": "queued", "run_after": _at(minutes), "error": error[:300], "payload": dict(job["payload"], **payload),
+                     "attempts": job["attempts"] if counts else job["attempts"] - 1})
+
+
+def release_jobs() -> None:
+    """At worker start: whatever was running belonged to a worker that no longer exists."""
+    store._req("PATCH", "pipeline_jobs", params={"status": "eq.running"}, body={"status": "queued"}, prefer="return=minimal")

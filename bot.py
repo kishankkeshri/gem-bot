@@ -52,6 +52,9 @@ def _ack(q: dict, text: str) -> None:
 
 def on_button(q: dict) -> None:
     action, _, sid = q.get("data", "").partition(":")
+    if action == "c":
+        on_case_button(q, *sid.partition(":")[::2])
+        return
     st = state.load()
     bid = st["bids"].get(sid)
     print(f"tap {action}:{sid} {(bid or {}).get('key', '?')} {(bid or {}).get('title', '')[:50]}", flush=True)
@@ -86,6 +89,25 @@ def on_button(q: dict) -> None:
             return
         _ack(q, "Opening the case…")
         CASE_WORKERS.submit(case_task, msg.get("message_id"), lambda: open_case(cases.from_card(sid, st["bids"])))
+
+
+def on_case_button(q: dict, verb: str, case_id: str) -> None:
+    print(f"tap case {case_id} {verb}", flush=True)
+    if not cases.enabled():
+        _ack(q, "The bid pipeline is switched off")
+        return
+    _ack(q, "On it…")
+    CASE_WORKERS.submit(case_task, q.get("message", {}).get("message_id"), lambda: case_action(verb, int(case_id)))
+
+
+def case_action(verb: str, case_id: int) -> list[str]:
+    """What a button on a case message does. The message may be old, so the case's state decides, not the button."""
+    case = cases.find("id", case_id)
+    if not case or case["state"] in cases.CLOSED:
+        return show_case(case_id, "This case is closed" if case else "")
+    if verb == "collect":
+        return ["🔄 Fetching the bid's files again." if cases.enqueue(case_id, "collect") else "Already working on it."]
+    return show_case(case_id, "That button is out of date")
 
 
 def case_task(reply_to, work) -> None:

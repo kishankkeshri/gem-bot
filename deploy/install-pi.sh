@@ -29,7 +29,7 @@ chmod 600 "$APP/.env" "$APP/config/entities.yaml"
 
 say "Services"
 install -m 644 "$APP"/deploy/gembot-daily.service "$APP"/deploy/gembot-daily.timer "$APP"/deploy/gembot-bot.service \
-  "$APP"/deploy/gembot-weekly.service "$APP"/deploy/gembot-weekly.timer /etc/systemd/system/
+  "$APP"/deploy/gembot-weekly.service "$APP"/deploy/gembot-weekly.timer "$APP"/deploy/gembot-worker.service /etc/systemd/system/
 # The Pi has no clock battery: make time-sync.target wait for a real NTP sync before runs.
 systemctl enable systemd-time-wait-sync.service 2>/dev/null || true
 systemctl daemon-reload
@@ -37,6 +37,8 @@ systemctl enable --now gembot-daily.timer
 systemctl enable --now gembot-weekly.timer
 systemctl enable gembot-bot.service
 systemctl restart gembot-bot.service
+systemctl enable gembot-worker.service
+systemctl restart gembot-worker.service  # its unit skips starting while PIPELINE is off
 
 say "Status"
 systemctl --no-pager --lines=0 status gembot-bot.service | head -3

@@ -1,25 +1,16 @@
 """Cases, Go ahead, /tracker and /case. Run with tests/run.sh: it starts a throwaway Supabase database and API.
-Nothing here can reach the live project, Telegram or GeM: all three addresses are replaced before bot.py loads."""
+"""
 import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-os.environ.update(SUPABASE_URL=os.environ["TEST_API"], SUPABASE_SERVICE_ROLE_KEY=os.environ["TEST_KEY"], SUPABASE_SYNC="1",
-                  PIPELINE="test", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="1")
-assert os.environ["TEST_API"].startswith("http://127.0.0.1:")
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
+import offline  # noqa: F401 - first: points everything at the throwaway services
 import bot  # noqa: E402
 from gembot import cards, cases, store  # noqa: E402
-
-_request = store.requests.request
-store.requests = mock.Mock(wraps=store.requests)  # PostgREST alone serves at /, Supabase at /rest/v1
-store.requests.request = lambda method, url, **kw: _request(method, url.replace("/rest/v1", ""), **kw)
 
 GEM_TEXT = ("Bid Details /Bid End Date/Time 30-12-2026 12:00:00 /Organisation Name Test Institute /Office Name X "
             "/Item Category Test Printing /Document required from seller PAN Bid Number : {no} Dated : 01-12-2026 {more}")

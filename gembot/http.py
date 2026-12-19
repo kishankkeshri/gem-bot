@@ -15,8 +15,8 @@ class PoliteSession:
         self.timeout = timeout
         self._last: dict[str, float] = {}
 
-    def get(self, url: str, retries: int = 2) -> requests.Response:
-        return self._req("GET", url, retries)
+    def get(self, url: str, retries: int = 2, **kw) -> requests.Response:
+        return self._req("GET", url, retries, **kw)
 
     def post(self, url: str, data: dict, headers: dict | None = None, retries: int = 2) -> requests.Response:
         return self._req("POST", url, retries, data=data, headers=headers)
