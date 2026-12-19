@@ -267,7 +267,6 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
     token, chat = need("TELEGRAM_BOT_TOKEN"), need("TELEGRAM_CHAT_ID")
     by_id = {e["id"]: e for e in entities}
     max_cards = int(os.environ.get("MAX_CARDS", "1000"))  # default: every bid gets a card
-    st = state.load()
     failed: list[str] = []
     if header and not REFRESH:
         cards.tg(token, "sendMessage", chat_id=chat, parse_mode="HTML",
@@ -280,7 +279,7 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
     for b in worth[:max_cards]:
         key = f"{b['row']['source']}:{b['row']['external_id']}"
         sid = state.short_id(key)
-        prev = st["bids"].get(sid, {})
+        prev = state.load()["bids"].get(sid, {})
         body = dict(chat_id=chat, parse_mode="HTML", disable_web_page_preview="true",
                     text=cards.card(b, by_id, today), reply_markup=cards.keyboard(sid, prev.get("status", "new")))
         try:
@@ -296,11 +295,11 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
             print(f"  card failed for {key}: {e}", flush=True)
             failed.append(key)
             continue
-        st["bids"][sid] = {"key": key, "title": report.item(b), "org": b["f"]("org") or b["row"]["org"],
-                           "end": b["end"].isoformat() if b["end"] else None, "doc_url": b["row"]["doc_url"],
-                           "pdf": str(b["pdf"]) if b.get("pdf") else None, "rating": b["best"]["rating"],
-                           "status": prev.get("status", "new"), "message_id": msg["message_id"]}
-        state.save(st)  # after every card, so buttons keep working even if the run dies later
+        with state.edit() as st:  # after every card, so buttons keep working even if the run dies later
+            st["bids"][sid] = {"key": key, "title": report.item(b), "org": b["f"]("org") or b["row"]["org"],
+                               "end": b["end"].isoformat() if b["end"] else None, "doc_url": b["row"]["doc_url"],
+                               "pdf": str(b["pdf"]) if b.get("pdf") else None, "rating": b["best"]["rating"],
+                               "status": st["bids"].get(sid, {}).get("status", "new"), "message_id": msg["message_id"]}
         _t.sleep(1.1)  # Telegram allows ~1 message/second per chat
     if len(worth) > max_cards:
         cards.tg(token, "sendMessage", chat_id=chat, text=f"… {len(worth) - max_cards} more bids not shown (MAX_CARDS={max_cards}).")
@@ -312,7 +311,6 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
     if failed:
         cards.tg(token, "sendMessage", chat_id=chat,
                  text=f"⚠️ {len(failed)} card(s) could not be sent - see data/last_run.log")
-    state.save(st)
 
 
 ATTACHMENT_HINTS = ("fulfilment.gem.gov.in/contract/slafds", "/buyer_documents/", "/upload_nas/", "/bid/documentdownload/")

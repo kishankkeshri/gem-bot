@@ -61,8 +61,9 @@ def on_button(q: dict) -> None:
     msg = q.get("message", {})
     if action in ("w", "s"):
         new = {"w": "watch", "s": "skip"}[action]
-        bid["status"] = "new" if bid.get("status") == new else new  # tap again to undo
-        state.save(st)
+        with state.edit() as st:
+            bid = st["bids"][sid]
+            bid["status"] = "new" if bid.get("status") == new else new  # tap again to undo
         try:
             store.set_status(bid.get("key", ""), bid["status"])
         except Exception as e:  # noqa: BLE001 - the chat still works if Supabase is down
