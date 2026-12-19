@@ -27,6 +27,14 @@ class NotABid(Exception):
     """The link or card does not lead to one clear bid. The message is shown in the chat."""
 
 
+class Wait(Exception):
+    """A job can't go on now, but nothing failed: try again later. `tell` = the owner should hear about it, once."""
+
+    def __init__(self, why: str, minutes: float, tell: str = ""):
+        super().__init__(why)
+        self.minutes, self.tell = minutes, tell
+
+
 def enabled() -> bool:
     """PIPELINE=off (default) | test | live."""
     return os.environ.get("PIPELINE", "off").lower() in ("test", "live") and store.enabled()

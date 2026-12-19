@@ -14,6 +14,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
@@ -107,6 +108,13 @@ def case_action(verb: str, case_id: int) -> list[str]:
         return show_case(case_id, "This case is closed" if case else "")
     if verb == "collect":
         return ["🔄 Fetching the bid's files again." if cases.enqueue(case_id, "collect") else "Already working on it."]
+    if verb == "read" and case["state"] == "reading":
+        return ["🔎 Reading the documents again." if cases.enqueue(case_id, "read") else "Already working on it."]
+    if verb == "go" and case["state"] == "blocked" and cases.move(
+            case_id, ("blocked",), case["blocker"]["next"], override_at=datetime.now(timezone.utc).isoformat()):
+        return show_case(case_id, "▶️ Going on despite the blocker")
+    if verb == "drop" and cases.move(case_id, (case["state"],), "dropped"):
+        return [f"🗑 Case {case_id} dropped. To open it again, tap 🚀 Go ahead on its card or send its GeM link with /case."]
     return show_case(case_id, "That button is out of date")
 
 

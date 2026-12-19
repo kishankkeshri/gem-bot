@@ -25,8 +25,9 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from gembot import cases, files, gem_files, pdf, state  # noqa: E402
+from gembot import cases, deep_read, files, gem_files, gemini, pdf, state  # noqa: E402
 from gembot.cards import tg  # noqa: E402
+from gembot.cases import Wait  # noqa: E402
 from gembot.sources import gem, iitism  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -36,18 +37,15 @@ GRACE = timedelta(hours=3)  # GeM posts an automatic extension up to an hour aft
 NEEDS_REREAD = ("collecting", "reading", "blocked", "needs_oem", "preparing", "ready")
 
 
-class Wait(Exception):
-    """Not a failure: try again later. `tell` = the owner should hear about it, once."""
-
-    def __init__(self, why: str, minutes: float, tell: str = ""):
-        super().__init__(why)
-        self.minutes, self.tell = minutes, tell
-
-
 def say(text: str, buttons: "list | None" = None) -> None:
     extra = {"reply_markup": json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]})} if buttons else {}
     tg(os.environ["TELEGRAM_BOT_TOKEN"], "sendMessage", chat_id=os.environ["TELEGRAM_CHAT_ID"], text=text[:4090],
        parse_mode="HTML", disable_web_page_preview="true", **extra)
+
+
+def send_file(name: str, text: str, caption: str) -> None:
+    tg(os.environ["TELEGRAM_BOT_TOKEN"], "sendDocument", chat_id=os.environ["TELEGRAM_CHAT_ID"], caption=caption[:1000],
+       files={"document": (name, text.encode(), "text/plain")})
 
 
 def title(case: dict) -> str:
@@ -186,7 +184,58 @@ def _report_files(case: dict, new_end: "str | None", changed: bool) -> None:
     say("\n".join(L), [("🔄 Retry missing files", f"c:collect:{case['id']}")] if any(f["status"] == "failed" for f in rows) else None)
 
 
-HANDLERS = {"collect": collect}
+# ── read: what the bid demands, and whether we can go on ────────────────────
+def read(job: dict) -> None:
+    case = cases.find("id", job["case_id"])
+    if case["state"] != "reading":
+        return
+    r = deep_read.read(case, deep_read.model())
+    cases.log(case["id"], "read", **r)
+    reasons = [b["reason"] for b in r["blockers"]]
+    accepted = case["override_at"] and set(reasons) <= {b["reason"] for b in (case["blocker"] or {}).get("items", [])}
+    blocked = bool(reasons) and not accepted  # Continue anyway holds until a new blocker turns up
+    to = "blocked" if blocked else r["next"]
+    if cases.move(case["id"], ("reading",), to, **({"blocker": {"items": r["blockers"], "next": r["next"]}, "override_at": None} if blocked else {})):
+        _report_read(case, r, blocked)
+
+
+def _report_read(case: dict, r: dict, blocked: bool) -> None:
+    esc = html.escape
+
+    def names(entries: list, key: str, limit: int) -> list:
+        return [f"• {esc(e[key][:120])}" for e in entries[:limit]] + ([f"…and {len(entries) - limit} more in the file"] if len(entries) > limit else [])
+
+    L = [f"🔎 {title(case)}", f"<i>{esc(r['summary'][:400])}</i>", ""]
+    if blocked:
+        L.append("⛔ <b>Blocked as things stand</b>")
+        for b in r["blockers"][:5]:
+            L.append(f"• {esc(b['reason'][:200])}")
+            if b["quote"]:
+                L.append(f"   “{esc(b['quote'][:160])}” – {esc(b['doc'][:40])}, p.{b['page']}")
+    elif r["next"] == "needs_oem":
+        L.append(f"🏭 <b>Needs an OEM letter</b>: {esc(r['oem'][:250])}")
+    else:
+        L.append("✅ <b>No blocker found</b> – documents can be prepared")
+    if r["blockers"] and not blocked:
+        L.append("↪️ Going on although blocked, as you decided")
+    if r["submit"]:
+        L += ["", f"📎 <b>To submit ({len(r['submit'])})</b>", *names(r["submit"], "name", 12)]
+    if r["conflicts"]:
+        L += ["", "⚠️ <b>The documents contradict each other</b>", *names(r["conflicts"], "text", 4)]
+    unsure = [e for k in ("requirements", "submit", "facts") for e in r[k] if not e["ok"]]
+    if unsure:
+        L += ["", f"👀 {len(unsure)} point(s) I could not confirm word for word – marked CHECK YOURSELF in the file"]
+    if r["missing"]:
+        L += ["", "❌ <b>Not read, so this may be incomplete</b>", *(f"• {esc(m[:90])}" for m in r["missing"][:5])]
+    while len("\n".join(L)) > 4000:
+        del L[-1]
+    buttons = [("▶️ Continue anyway", f"c:go:{case['id']}"), ("🗑 Drop", f"c:drop:{case['id']}")] if blocked else [("🗑 Drop", f"c:drop:{case['id']}")]
+    say("\n".join(L), buttons)
+    send_file(f"{case['bid_ref'].replace('/', '_').replace(':', '_')}_requirements.txt", deep_read.as_text(case, r),
+              "Every requirement with its quote and page")
+
+
+HANDLERS = {"collect": collect, "read": read}
 
 
 # ── the loop ────────────────────────────────────────────────────────────────
@@ -220,7 +269,7 @@ def run(job: dict) -> None:
             return
         cases.finish(job, "failed", why)
         case = cases.find("id", job["case_id"])
-        reason = str(e) if isinstance(e, cases.NotABid) else "GeM did not answer" if isinstance(e, requests.RequestException) else why
+        reason = str(e) if isinstance(e, (cases.NotABid, gemini.BadAnswer)) else "GeM did not answer" if isinstance(e, requests.RequestException) else why
         say(f"❌ {title(case)}\nThis step failed: {html.escape(reason[:200])}", [("🔄 Retry", f"c:{job['kind']}:{case['id']}")])
 
 

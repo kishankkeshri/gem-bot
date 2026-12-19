@@ -271,7 +271,7 @@ class Worker(unittest.TestCase):
 
     def test_waits_for_the_daily_run(self):
         case = self.open()
-        with mock.patch.object(worker, "wait_for_daily_run", side_effect=worker.Wait("busy", 10)):
+        with mock.patch.object(worker, "wait_for_daily_run", side_effect=cases.Wait("busy", 10)):
             worker.run(cases.claim(worker.HANDLERS))
         self.assertEqual((self.gem.asked, self.said), ([], []))
         self.work()
