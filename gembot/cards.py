@@ -8,6 +8,7 @@ from datetime import date
 
 import requests
 
+from gembot import cases
 from gembot.parse_static import inr
 from gembot.report import EMOJI, item, rupees
 
@@ -31,11 +32,42 @@ def keyboard(sid: str, status: str = "new") -> str:
     import json
     watch = "⭐ Watching" if status == "watch" else "⭐ Watch"
     skip = "⏭ Skipped" if status == "skip" else "⏭ Skip"
-    return json.dumps({"inline_keyboard": [[
+    rows = [[
         {"text": watch, "callback_data": f"w:{sid}"},
         {"text": skip, "callback_data": f"s:{sid}"},
         {"text": "📄 PDF", "callback_data": f"p:{sid}"},
-    ]]})
+    ]]
+    if status == "watch" and cases.enabled():
+        rows.append([{"text": "🚀 Go ahead", "callback_data": f"g:{sid}"}])
+    return json.dumps({"inline_keyboard": rows})
+
+
+def case_lines(t: dict) -> list[str]:
+    """One row of the bid_tracker view, as shown by /tracker and /case."""
+    days = t["days_left"]
+    when = ("end date not known" if days is None else f"closed {-days} day(s) ago by the last known date" if days < 0
+            else "closes TODAY" if days == 0 else f"closes in {days} day{'s' if days != 1 else ''}")
+    if days is not None and 0 <= days <= 3:
+        when = f"⏰ <b>{when}</b>"
+    L = [f"<b>{html.escape(t['title'][:100])}</b>", f"<code>{html.escape(t['bid_ref'])}</code> · {when}",
+         f"👉 {html.escape(t['next_action'] or t['state'].capitalize())}"]
+    if t["files_missing"]:
+        L.append(f"⚠️ {t['files_missing']} file(s) still missing")
+    return L + [f"/case_{t['id']}"]
+
+
+def tracker_messages(rows: list[dict]) -> list[str]:
+    """One or more messages, each under Telegram's 4096-character limit."""
+    if not rows:
+        return ["No open cases. Tap ⭐ Watch on a bid card, then 🚀 Go ahead."]
+    msgs, cur = [], f"<b>📋 Open cases ({len(rows)})</b>"
+    for t in rows:
+        block = "\n\n" + "\n".join(case_lines(t))
+        if len(cur) + len(block) > 3900:
+            msgs.append(cur)
+            cur = "<b>📋 (continued)</b>"
+        cur += block
+    return msgs + [cur]
 
 
 def _d(s) -> str:

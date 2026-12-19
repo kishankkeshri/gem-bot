@@ -2,8 +2,9 @@
 
     .venv/bin/python bot.py
 
-Buttons on each bid card:  ⭐ Watch · ⏭ Skip · 📄 PDF
+Buttons on each bid card:  ⭐ Watch · ⏭ Skip · 📄 PDF  (and 🚀 Go ahead on a watched bid, when PIPELINE is on)
 Commands:  /watching  - list bids you starred      /help
+           /tracker   - open cases                 /case 3 | GeM bid number | GeM document link
 Only answers the chat id in TELEGRAM_CHAT_ID; everyone else is ignored.
 """
 from __future__ import annotations
@@ -19,8 +20,8 @@ import requests
 from dotenv import load_dotenv
 
 from gembot import pdf as pdftools
-from gembot import state, store
-from gembot.cards import keyboard, tg
+from gembot import cases, state, store
+from gembot.cards import case_lines, keyboard, tg, tracker_messages
 from gembot.sources import iitism
 
 ROOT = Path(__file__).resolve().parent
@@ -32,6 +33,7 @@ UA = os.environ.get("HTTP_USER_AGENT", "GemBot/0.1")
 
 PDF_WORKERS = ThreadPoolExecutor(max_workers=2)  # uploads run here so taps never queue behind them
 ACK_WORKERS = ThreadPoolExecutor(max_workers=4)
+CASE_WORKERS = ThreadPoolExecutor(max_workers=1)  # one at a time: keeps GeM requests single file
 PDF_REPEAT_SECONDS = 300  # a second PDF tap on the same bid within this window is ignored
 _pdf_last: dict[str, float] = {}
 
@@ -77,6 +79,53 @@ def on_button(q: dict) -> None:
         _pdf_last[sid] = now
         _ack(q, "Sending the document…")
         PDF_WORKERS.submit(send_pdf, sid, dict(bid), msg.get("message_id"))
+    elif action == "g":
+        if not cases.enabled():
+            _ack(q, "The bid pipeline is switched off")
+            return
+        _ack(q, "Opening the case…")
+        CASE_WORKERS.submit(case_task, msg.get("message_id"), lambda: open_case(cases.from_card(sid, st["bids"])))
+
+
+def case_task(reply_to, work) -> None:
+    """Run one case request and answer with its messages - or with what went wrong, never in silence."""
+    try:
+        texts = work()
+    except cases.NotABid as e:
+        texts = [f"⚠️ {html.escape(str(e))}"]
+    except Exception as e:  # noqa: BLE001
+        print(f"  case request failed: {e.__class__.__name__}: {str(e)[:80]}", flush=True)
+        texts = ["⚠️ That didn't go through (Supabase or GeM did not answer). Please try again – repeating it is safe."]
+    for text in texts:
+        try:
+            tg(TOKEN, "sendMessage", chat_id=CHAT, text=text, parse_mode="HTML", disable_web_page_preview="true",
+               **({"reply_to_message_id": reply_to, "allow_sending_without_reply": "true"} if reply_to else {}))
+        except Exception as e:  # noqa: BLE001
+            print(f"  case answer not sent: {e.__class__.__name__}", flush=True)
+
+
+def open_case(draft: dict) -> list[str]:
+    case, how = cases.go_ahead(draft)
+    print(f"  case {case['id']} {how}", flush=True)
+    head = {"new": "🚀 Case opened", "reopened": "🚀 Case reopened", "open": "This bid already has a case"}[how]
+    return show_case(case["id"], head)
+
+
+def show_case(case_id: int, head: str = "") -> list[str]:
+    rows = cases.tracker(case_id)
+    return ["\n".join(([f"<b>{head}</b>"] if head else []) + case_lines(rows[0]))] if rows else [f"There is no case {case_id}."]
+
+
+def answer_case(text: str) -> list[str]:
+    query = cases.parse_query(text)
+    if not query:
+        return ["Send /case with a case number, a GeM bid number, or a GeM document link."]
+    case = cases.find(*query)
+    if case:
+        return show_case(case["id"])
+    if query[0] == "gem_id":  # a bid without a card: the link itself is the go-ahead
+        return open_case(cases.from_gem_link(int(query[1])))
+    return [f"No case for {html.escape(query[1])}. To open one without a card, send /case with its GeM document link."]
 
 
 def send_pdf(sid: str, bid: dict, reply_to) -> None:
@@ -146,9 +195,15 @@ def on_message(m: dict) -> None:
         lines = [f"<b>⭐ Watching ({len(bids)})</b>"] + [
             f"• {html.escape(b['title'][:70])} – ends {b.get('end') or '?'}" for b in bids] if bids else ["Nothing on the watch list yet."]
         tg(TOKEN, "sendMessage", chat_id=CHAT, text="\n".join(lines), parse_mode="HTML")
+    elif text.startswith("/tracker") and cases.enabled():
+        CASE_WORKERS.submit(case_task, None, lambda: tracker_messages(cases.tracker()))
+    elif text.startswith("/case") and cases.enabled():
+        CASE_WORKERS.submit(case_task, None, lambda: answer_case(m["text"]))
     elif text.startswith(("/help", "/start")):
         tg(TOKEN, "sendMessage", chat_id=CHAT,
-           text="Daily bid cards arrive each morning.\nButtons: ⭐ Watch · ⏭ Skip · 📄 PDF\n/watching – your watch list")
+           text="Daily bid cards arrive each morning.\nButtons: ⭐ Watch · ⏭ Skip · 📄 PDF\n/watching – your watch list"
+                + ("\n🚀 Go ahead appears on a bid once you Watch it\n/tracker – open cases\n"
+                   "/case – one case, by its number, GeM bid number or GeM document link" if cases.enabled() else ""))
 
 
 def main() -> None:

@@ -1,4 +1,4 @@
--- Schema test for the pipeline migration, on a throwaway Postgres (see tests/run_schema.sh). Never run on Supabase.
+-- Schema test for the pipeline migration, on a throwaway Postgres (see tests/run.sh). Never run on Supabase.
 \set ON_ERROR_STOP on
 \pset tuples_only on
 
