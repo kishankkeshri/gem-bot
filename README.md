@@ -5,7 +5,7 @@ A small self-hosted bot that watches Indian government tender portals for one re
 It gives advice only. It never logs in, bids, pays, signs or messages anyone. Everything is public pages + PDFs + rules.
 
 ## What it does
-- **Collects** new tenders each morning from public listing pages (rate-limited, identifies itself, respects `robots.txt`; never bypasses captchas).
+- **Collects** new tenders each morning from public listing pages (rate-limited, identifies itself; never bypasses captchas or bot checks). Listing pages follow `robots.txt`; the buyer attachments a bid PDF links to are also read, and GeM keeps some of those in a folder its `robots.txt` disallows.
 - **Reads** the tender PDF (`pdftotext`, OCR fallback) and extracts EMD, ePBG, end date, MSE / startup relaxation, OEM authorisation, turnover and experience criteria, consignee location, and goods vs service vs works.
 - **Rates** each bid per firm **GREEN / AMBER / RED** with a deterministic rules engine, e.g. "trader on a goods bid pays EMD", "works tender needs completed similar work orders", "drug / fuel / scrap needs a licence".
 - **Finds a no-money route:** for every bid it reads the bid PDF *and every buyer attachment* (ATC, specs, annexures; scanned ones OCR'd) for EMD / MSE / Udyam clauses, then says how to bid without paying EMD: no EMD, a Bid Security Declaration, MSE exemption as service provider, or as maker of the goods after adding the right NIC code to Udyam. Resellers of another brand are traders and get no exemption, so the card says "pay" there.
