@@ -121,6 +121,38 @@ class DeepRead(unittest.TestCase):
         self.assertEqual(self.go()["state"], "preparing")
         self.assertIn("could not confirm", self.said[0][0])
 
+    def test_experience_stated_only_in_the_buyers_terms(self):
+        self.docs["ATC"] = ("atc", ["Bidder must have executed similar works in the last seven years."])
+        need = dict(topic="experience", text="Similar work in 7 years.", mandatory=True)
+        self.answer["requirements"] = [cite("executed similar works in the last seven years", file=2, **need)]
+        case = self.go()
+        self.assertEqual((case["state"], case["blocker"]["items"][0]["doc"]), ("blocked", "ATC"))
+        docs = [dict(self.saved(n), name=n, kind=k, original=None) for n, (k, _) in self.docs.items()]
+        read_ = {"facts": [], "requirements": [dict(need, doc="ATC", page=1, quote="q", ok=True)]}
+
+        def blocked(text=None, **entity):
+            d = copy.deepcopy(docs)
+            d[0]["pages"] = [text or d[0]["pages"][0]]
+            return bool(deep_read.decide(case, d, read_, dict(FIRM, **entity))["blockers"])
+        self.assertTrue(blocked())
+        self.assertFalse(blocked(past_govt_orders=[{"value_inr": 1}]))
+        relax = docs[0]["pages"][0].replace("Turnover No", "Turnover Yes")
+        self.assertFalse(blocked(relax))
+        self.assertTrue(blocked(relax, mse=False))
+        read_["requirements"][0]["ok"] = False  # an unconfirmed quote is shown, but does not decide
+        self.assertFalse(blocked())
+
+    def test_buyers_answer_beats_the_brand_in_the_bid(self):
+        self.docs["Bid document"] = ("bid", [BID.format(no=self.no) + " Make SEGI Model P6 /"])
+        self.assertIn("SEGI", self.decided())
+        self.answer["requirements"] = [cite("EMD Detail /Required No", topic="oem_authorisation", text="Any OEM's letter will do.", mandatory=True)]
+        self.assertEqual(self.decided(), "Any OEM's letter will do.")
+
+    def decided(self):
+        docs = [dict(self.saved(n), name=n, kind=k, original=None) for n, (k, _) in self.docs.items()]
+        read_ = {k: [deep_read.check(e, docs) for e in self.answer[k]] for k in ("facts", "requirements")}
+        return deep_read.decide(self.case, docs, read_, FIRM)["oem"]
+
     def test_oem_letter(self):
         self.answer["requirements"] = [cite("EMD Detail /Required No", topic="oem_authorisation", text="A dealer needs the OEM's letter.", mandatory=True)]
         self.assertEqual(self.go()["state"], "needs_oem")
