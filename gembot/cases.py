@@ -189,6 +189,10 @@ def set_file_status(file_id: int, status: str) -> None:
     store._req("PATCH", "bid_files", params={"id": f"eq.{file_id}"}, body={"status": status}, prefer="return=minimal")
 
 
+def set_drive_file(file_id: int, drive_file_id: str) -> None:
+    store._req("PATCH", "bid_files", params={"id": f"eq.{file_id}"}, body={"drive_file_id": drive_file_id}, prefer="return=minimal")
+
+
 # ── the worker's queue ──────────────────────────────────────────────────────
 def _at(minutes: float = 0) -> str:
     return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")

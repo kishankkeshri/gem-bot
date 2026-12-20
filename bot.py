@@ -21,7 +21,7 @@ import requests
 from dotenv import load_dotenv
 
 from gembot import pdf as pdftools
-from gembot import cases, state, store
+from gembot import cases, drive, state, store
 from gembot.cards import case_lines, keyboard, tg, tracker_messages
 from gembot.sources import iitism
 
@@ -108,6 +108,8 @@ def case_action(verb: str, case_id: int) -> list[str]:
         return show_case(case_id, "This case is closed" if case else "")
     if verb == "collect":
         return ["🔄 Fetching the bid's files again." if cases.enqueue(case_id, "collect") else "Already working on it."]
+    if verb == "drive":
+        return ["📁 Saving the files to Drive again." if cases.enqueue(case_id, "drive") else "Already working on it."]
     if verb == "read" and case["state"] == "reading":
         return ["🔎 Reading the documents again." if cases.enqueue(case_id, "read") else "Already working on it."]
     if verb == "go" and case["state"] == "blocked" and cases.move(
@@ -144,7 +146,11 @@ def open_case(draft: dict) -> list[str]:
 
 def show_case(case_id: int, head: str = "") -> list[str]:
     rows = cases.tracker(case_id)
-    return ["\n".join(([f"<b>{head}</b>"] if head else []) + case_lines(rows[0]))] if rows else [f"There is no case {case_id}."]
+    if not rows:
+        return [f"There is no case {case_id}."]
+    folder = cases.find("id", case_id)["drive_folder_id"]
+    return ["\n".join(([f"<b>{head}</b>"] if head else []) + case_lines(rows[0])
+                      + ([f'📁 <a href="{drive.link(folder)}">Files in Drive</a>'] if folder else []))]
 
 
 def answer_case(text: str) -> list[str]:

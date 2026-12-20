@@ -25,7 +25,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from gembot import cases, deep_read, files, gem_files, gemini, pdf, state  # noqa: E402
+from gembot import cases, deep_read, drive, files, gem_files, gemini, pdf, state  # noqa: E402
 from gembot.cards import tg  # noqa: E402
 from gembot.cases import Wait  # noqa: E402
 from gembot.sources import gem, iitism  # noqa: E402
@@ -49,7 +49,8 @@ def send_file(name: str, text: str, caption: str) -> None:
 
 
 def title(case: dict) -> str:
-    return f"<b>{html.escape(case['title'][:80])}</b>\n<code>{html.escape(case['bid_ref'])}</code> · /case_{case['id']}"
+    folder = f" · <a href=\"{drive.link(case['drive_folder_id'])}\">Drive</a>" if case["drive_folder_id"] else ""
+    return f"<b>{html.escape(case['title'][:80])}</b>\n<code>{html.escape(case['bid_ref'])}</code> · /case_{case['id']}{folder}"
 
 
 def when(iso: str) -> str:
@@ -70,28 +71,29 @@ def collect(job: dict) -> None:
     case = cases.find("id", job["case_id"])
     if case["state"] in cases.CLOSED + ("finalized",):
         return
-    cid, quiet = case["id"], job["payload"].get("quiet")
+    cid, note = case["id"], job["payload"]
+    note.setdefault("changed", False)  # kept with the job: a retry must not forget what an earlier try found
     source = gem_files.Gem(before=wait_for_daily_run)
     files.CASES.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=files.CASES) as tmpdir:
         tmp = Path(tmpdir)
         main = _main_document(case, source, tmp / "main")
-        doc, found, changed = {}, [], False
+        doc, found = {}, []
         if main:
             pages = pdf.page_texts(main)
             if case["gem_id"] and not pdf.mentions(pages, case["bid_ref"]):
                 raise cases.NotABid(f"GeM's document {case['gem_id']} is not {case['bid_ref']}")
             doc, found = cases.from_pages(pages), gem_files.links(main, pages)
-            changed |= files.keep(cid, "bid", "Bid document", main, case["doc_url"])
+            note["changed"] |= files.keep(cid, "bid", "Bid document", main, case["doc_url"])
         corrigendum = ""
         if case["gem_id"]:
             corrigendum, extra = source.corrigendum(case["gem_id"])
             found += extra
             answers = source.answers(case["gem_id"])
             if corrigendum:
-                changed |= _keep_text(cid, "corrigendum", "Corrigendum", corrigendum, tmp) and not gem_files.only_dates(corrigendum)
+                note["changed"] |= _keep_text(cid, "corrigendum", "Corrigendum", corrigendum, tmp) and not gem_files.only_dates(corrigendum)
             if answers:
-                changed |= _keep_text(cid, "qa", "Buyer's answers", answers, tmp)
+                note["changed"] |= _keep_text(cid, "qa", "Buyer's answers", answers, tmp)
 
         # The deadline first: a closed bid needs no more downloads
         end = gem_files.end_from(corrigendum) or doc.get("end_at") or case["end_at"]
@@ -110,7 +112,7 @@ def collect(job: dict) -> None:
         for f in current:  # a file the buyer took out of the bid no longer counts
             if main and f["source_url"] and f["kind"] != "bid" and f["source_url"] not in linked:
                 cases.set_file_status(f["id"], "outdated")
-                changed = True
+                note["changed"] = True
         dropped = 0
         for i, (kind, name, url) in enumerate(found):
             if url in have:
@@ -119,7 +121,7 @@ def collect(job: dict) -> None:
                 cases.record_file(cid, kind, name, source_url=url, status="unsupported", error="on another website – open it yourself")
                 continue
             try:
-                changed |= files.keep(cid, kind, name, source.download(url, tmp / f"f{i}" / "file"), url)
+                note["changed"] |= files.keep(cid, kind, name, source.download(url, tmp / f"f{i}" / "file"), url)
             except requests.RequestException as e:
                 gone = isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code < 500
                 dropped += not gone
@@ -130,10 +132,13 @@ def collect(job: dict) -> None:
     if dropped and job["attempts"] < cases.MAX_ATTEMPTS:
         raise ConnectionError(f"{dropped} file(s) dropped")
 
+    changed = note["changed"]
+    if drive.enabled():
+        cases.enqueue(cid, "drive")  # before the read, so its report can link the folder
     reread = case["state"] == "collecting" or changed
     if reread and cases.move(cid, NEEDS_REREAD, "reading"):
         cases.enqueue(cid, "read")
-    if not quiet or changed or moved:
+    if not note.get("quiet") or changed or moved:
         _report_files(case, end if moved and case["end_at"] else None, changed and case["state"] != "collecting")
 
 
@@ -235,7 +240,14 @@ def _report_read(case: dict, r: dict, blocked: bool) -> None:
               "Every requirement with its quote and page")
 
 
-HANDLERS = {"collect": collect, "read": read}
+# ── drive: the bid's files where the owner can open them ────────────────────
+def to_drive(job: dict) -> None:
+    case = cases.find("id", job["case_id"])
+    if case["state"] not in cases.CLOSED:
+        drive.sync(case)
+
+
+HANDLERS = {"collect": collect, "drive": to_drive, "read": read}
 
 
 # ── the loop ────────────────────────────────────────────────────────────────

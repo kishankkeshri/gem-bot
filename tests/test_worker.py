@@ -186,6 +186,19 @@ class Worker(unittest.TestCase):
         self.assertIn("EMD is now 5000", files.load(case["id"], rows["Corrigendum"])["pages"][0])
         self.assertIn("new.pdf", rows)
 
+    def test_change_seen_before_a_dropped_file_is_not_forgotten(self):
+        case = self.open()
+        self.work()
+        cases.move(case["id"], ("reading",), "ready")
+        new = f"{self.up}/biddoc/new.pdf"
+        self.publish(urls=[*self.files, new], more="EMD is now 5000.")
+        self.gem.pages[new] = [requests.ConnectionError("gone"), make_pdf([WORDS])]
+        self.gem.pages[f"{B}/showbidDocument/{self.id}"] = [self.gem.pages[f"{B}/showbidDocument/{self.id}"]] * 2
+        real = files.keep
+        with mock.patch.object(files, "keep", side_effect=lambda cid, kind, name, *a: real(cid, kind, name, *a) and kind == "bid"):
+            self.again(case)
+        self.assertEqual(self.state(case), "reading")
+
     def test_closed_bid_expires_but_not_during_the_extension_window(self):
         self.publish(end=datetime.now(worker.IST) - timedelta(hours=1))
         case = self.open()
