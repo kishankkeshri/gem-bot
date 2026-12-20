@@ -102,6 +102,7 @@ class DeepRead(unittest.TestCase):
         self.assertEqual(self.go()["state"], "preparing")
         self.assertIn("No blocker found", self.said[0][0])
         self.assertIn("PAN card", self.said[0][0])
+        self.assertNotIn("Only you can tell", self.said[0][0])
         self.assertIn('page 1: "Document required from seller PAN"', self.sent[0][1])
         self.assertEqual(gemini.used_this_month() > 0, True)
 
@@ -119,6 +120,7 @@ class DeepRead(unittest.TestCase):
         self.assertEqual(self.go()["state"], "preparing")
         self.assertIn("as you decided", self.said[-1][0])
         self.docs["ATC"][1][0] += " Supply of diesel needs a licence."
+        self.answer["requirements"] = [cite("Supply of diesel needs a licence", file=2, topic="licence", text="A diesel licence.", mandatory=True)]
         cases.move(self.id, ("preparing",), "reading")
         self.assertEqual(self.go()["state"], "blocked")  # a new one asks again
 
@@ -148,6 +150,28 @@ class DeepRead(unittest.TestCase):
         read_["requirements"][0]["ok"] = False  # an unconfirmed quote is shown, but does not decide
         self.assertFalse(blocked())
 
+    def test_contract_wording_is_no_blocker_but_a_demand_is(self):
+        land = "The owner may make available land for construction of contractor s field office."
+        bond = "An insurance surety bond shall be from a company approved by IRDAI."
+        need = "The bidder shall hold a valid drug licence for wholesale."
+        docs = [dict(name="Bid document", kind="bid", pages=[BID.format(no=self.no)]), dict(name="ATC", kind="atc", pages=[land, bond + " " + need])]
+        read_ = {"facts": [], "requirements": []}
+        self.assertEqual(deep_read.decide(self.case, docs, read_, FIRM)["blockers"], [])
+        read_["requirements"] = [deep_read.check(cite(need, file=2, page=2, topic="licence", mandatory=True, text="A drug licence is needed."), docs)]
+        got = deep_read.decide(self.case, docs, read_, FIRM)["blockers"]
+        self.assertEqual([(b["doc"], b["page"], b["quote"]) for b in got], [("ATC", 2, need)])
+        read_["requirements"][0]["ok"] = False
+        self.assertEqual(deep_read.decide(self.case, docs, read_, FIRM)["blockers"], [])
+
+    def test_demands_on_the_firm_are_in_the_message(self):
+        self.answer["requirements"] = [cite("PAN", topic=t, text=x, mandatory=m) for t, x, m in (
+            ("eligibility", "Must be a registered company.", True), ("location", "Office in Bihar.", True),
+            ("licence", "ISO is welcome.", False), ("payment", "Paid in 45 days.", True))]
+        self.go()
+        text = self.said[0][0].split("Only you can tell")[1]
+        self.assertTrue("registered company" in text and "Bihar" in text)
+        self.assertFalse("ISO" in text or "45 days" in text)
+
     def test_buyers_answer_beats_the_brand_in_the_bid(self):
         self.docs["Bid document"] = ("bid", [BID.format(no=self.no) + " Make SEGI Model P6 /"])
         self.assertIn("SEGI", self.decided())
@@ -168,7 +192,7 @@ class DeepRead(unittest.TestCase):
         self.docs = {"Corrigendum": ("corrigendum", ["EMD of Rs 5000 is now required from all bidders including MSE."]), **self.docs}
         self.answer["facts"] = [cite("EMD of Rs 5000 is now required", field="emd", value="5000")]
         docs, _ = [dict(self.saved(n), name=n, kind=k, original=None) for n, (k, _) in self.docs.items()], None
-        facts = deep_read._facts(self.case, docs, [deep_read.check(f, docs) for f in self.answer["facts"]])
+        facts = deep_read._facts(self.case, docs, [deep_read.check(f, docs) for f in self.answer["facts"]], [])
         self.assertEqual(facts["emd"]["value"], "5000")
         self.assertNotIn("end_date", facts)
 

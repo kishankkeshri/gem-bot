@@ -223,6 +223,9 @@ def _report_read(case: dict, r: dict, blocked: bool) -> None:
         L.append("✅ <b>No blocker found</b> – documents can be prepared")
     if r["blockers"] and not blocked:
         L.append("↪️ Going on although blocked, as you decided")
+    firm = [e for e in r["requirements"] if e["mandatory"] and e["topic"] in ("eligibility", "licence", "location")]
+    if firm:
+        L += ["", "🧾 <b>Only you can tell if the firm meets these</b>", *names(firm, "text", 6)]
     if r["submit"]:
         L += ["", f"📎 <b>To submit ({len(r['submit'])})</b>", *names(r["submit"], "name", 12)]
     if r["conflicts"]:

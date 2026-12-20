@@ -128,9 +128,16 @@ def read(case: dict, model: str) -> dict:
 
 
 # ── deciding ────────────────────────────────────────────────────────────────
-def _facts(case: dict, docs: list, found: list) -> dict:
+def _is_signal(key: str) -> bool:
+    """Set by a word anywhere in a text, not by a field."""
+    return key.endswith("_signals") or key in ("software_licence", "it_services")
+
+
+def _facts(case: dict, docs: list, found: list, demands: list) -> dict:
     """Template parsing first (it reads GeM's own fields exactly), then Gemini's checked facts for the gaps.
-    A corrigendum is newer than everything, so a checked fact from it wins."""
+    A corrigendum is newer than everything, so a checked fact from it wins.
+    A buyer's terms are mostly standard contract text (land for a site office, who may insure a bond), so there a
+    signal word counts only inside a demand (`demands`: mandatory, quote checked)."""
     facts: dict = {}
     for d in docs:
         if d["kind"] == "bid":
@@ -138,8 +145,12 @@ def _facts(case: dict, docs: list, found: list) -> dict:
     for d in docs:
         if d["kind"] in ("atc", "buyer_doc", "corrigendum_file"):
             for k, v in parse_static._common(d["pages"]).items():
-                if v and k not in facts:
+                if v and k not in facts and not _is_signal(k):
                     facts[k] = dict(v, doc=d["name"])
+    for r in demands:
+        for k, v in parse_static._common([f"{r['text']} {r['quote']}"]).items():
+            if v and k not in facts and _is_signal(k):
+                facts[k] = {**v, **{c: r[c] for c in ("doc", "page", "quote")}}
     kinds = {d["name"]: d["kind"] for d in docs}
     for f in found:
         k, newer = f["field"], kinds.get(f["doc"], "").startswith("corrigendum")
@@ -168,7 +179,8 @@ EVIDENCE = (("turnover", ("turnover_min",)), ("EMD", ("emd", "emd_no_exemption")
 def decide(case: dict, docs: list, read_: dict, entity: "dict | None" = None) -> dict:
     """-> {"next": needs_oem | preparing, "blockers": [{reason, doc, page, quote}], "oem": why}. Rules only, no AI."""
     entity = entity or next(e for e in yaml.safe_load((cases.ROOT / "config/entities.yaml").read_text())["entities"] if e["id"] == FIRM)
-    facts = _facts(case, docs, read_["facts"])
+    demands = [r for r in read_["requirements"] if r["mandatory"] and r["ok"]]
+    facts = _facts(case, docs, read_["facts"], demands)
     row = {"source": "gem" if case["bid_ref"].startswith("GEM/") else "iitism", "category": "", "title": case["title"],
            "doc_url": case["doc_url"], "listing_end_date": datetime.fromisoformat(case["end_at"]).date() if case["end_at"] else None}
     rated = rules.rate(facts, row, entity, date.today())
@@ -179,7 +191,7 @@ def decide(case: dict, docs: list, read_: dict, entity: "dict | None" = None) ->
         blockers.append({"reason": reason, "doc": f.get("doc") or "Bid document", "page": f.get("page"), "quote": (f.get("quote") or "")[:300]})
 
     # The rules read experience from GeM's own fields; buyers often state it only in their ATC.
-    past = [r for r in read_["requirements"] if r["topic"] == "experience" and r["mandatory"] and r["ok"]]
+    past = [r for r in demands if r["topic"] == "experience"]
     relaxed = any((facts.get(k) or {}).get("value") == "Yes" and entity.get(has) for k, has in (("mse_relax", "mse"), ("startup_relax", "dpiit_startup")))
     oem_counts = rated["kind"] == "goods" and facts.get("oem_experience_ok")  # GeM then accepts the OEM's supply record
     if past and not (relaxed or oem_counts or entity.get("past_govt_orders") or any("xperience" in b["reason"] for b in blockers)):
