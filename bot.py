@@ -5,24 +5,28 @@
 Buttons on each bid card:  ⭐ Watch · ⏭ Skip · 📄 PDF  (and 🚀 Go ahead on a watched bid, when PIPELINE is on)
 Commands:  /watching  - list bids you starred      /help
            /tracker   - open cases                 /case 3 | GeM bid number | GeM document link
+           /oem 3 name@company.com Company Name   - ask one more company for a bid
 Only answers the chat id in TELEGRAM_CHAT_ID; everyone else is ignored.
 """
 from __future__ import annotations
 
 import html
+import json
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from email.utils import make_msgid
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
 
 from gembot import pdf as pdftools
-from gembot import cases, drive, state, store
-from gembot.cards import case_lines, keyboard, tg, tracker_messages
+from gembot import cases, drive, mailer, oem, state, store
+from gembot.cards import case_lines, keyboard, request_card, request_lines, request_tag, tg, tracker_messages
 from gembot.sources import iitism
 
 ROOT = Path(__file__).resolve().parent
@@ -55,6 +59,9 @@ def on_button(q: dict) -> None:
     action, _, sid = q.get("data", "").partition(":")
     if action == "c":
         on_case_button(q, *sid.partition(":")[::2])
+        return
+    if action == "o":
+        on_request_button(q, *sid.split(":"))
         return
     st = state.load()
     bid = st["bids"].get(sid)
@@ -112,8 +119,12 @@ def case_action(verb: str, case_id: int) -> list[str]:
         return ["📁 Saving the files to Drive again." if cases.enqueue(case_id, "drive") else "Already working on it."]
     if verb == "read" and case["state"] == "reading":
         return ["🔎 Reading the documents again." if cases.enqueue(case_id, "read") else "Already working on it."]
+    if verb == "oem" and case["state"] == "needs_oem":
+        return ["🔍 Looking for companies. This takes a few minutes." if cases.enqueue(case_id, "oem") else "Already working on it."]
     if verb == "go" and case["state"] == "blocked" and cases.move(
             case_id, ("blocked",), case["blocker"]["next"], override_at=datetime.now(timezone.utc).isoformat()):
+        if case["blocker"]["next"] == "needs_oem" and not cases.requests(case_id):
+            cases.enqueue(case_id, "oem")
         return show_case(case_id, "▶️ Going on despite the blocker")
     if verb == "drop" and cases.move(case_id, (case["state"],), "dropped"):
         return [f"🗑 Case {case_id} dropped. To open it again, tap 🚀 Go ahead on its card or send its GeM link with /case."]
@@ -130,11 +141,111 @@ def case_task(reply_to, work) -> None:
         print(f"  case request failed: {e.__class__.__name__}: {str(e)[:80]}", flush=True)
         texts = ["⚠️ That didn't go through (Supabase or GeM did not answer). Please try again – repeating it is safe."]
     for text in texts:
+        text, buttons = text if isinstance(text, tuple) else (text, None)
+        markup = {"force_reply": True} if buttons == "reply" else {"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons or []]]}
         try:
-            tg(TOKEN, "sendMessage", chat_id=CHAT, text=text, parse_mode="HTML", disable_web_page_preview="true",
+            tg(TOKEN, "sendMessage", chat_id=CHAT, text=text, **({"reply_markup": json.dumps(markup)} if buttons else {}), parse_mode="HTML", disable_web_page_preview="true",
                **({"reply_to_message_id": reply_to, "allow_sending_without_reply": "true"} if reply_to else {}))
         except Exception as e:  # noqa: BLE001
             print(f"  case answer not sent: {e.__class__.__name__}", flush=True)
+
+
+# ── emails to OEMs ──────────────────────────────────────────────────────────
+MAX_BODY = 2500  # so the whole email always fits in one message with its Send button
+HOW_TO_EDIT = ("Reply to <b>this</b> message with the new text of the email ({tag}).\n"
+               "To change the address or subject, start with a line <code>To: name@company.com</code> or <code>Subject: …</code>. "
+               "With only such lines, the text stays as it is.")
+
+
+def on_request_button(q: dict, verb: str, request_id: str, version: str) -> None:
+    print(f"tap request {request_id} {verb}", flush=True)
+    if not cases.enabled():
+        _ack(q, "The bid pipeline is switched off")
+        return
+    _ack(q, "On it…")
+    CASE_WORKERS.submit(case_task, q.get("message", {}).get("message_id"), lambda: request_action(verb, int(request_id), int(version)))
+
+
+def _card(row: dict) -> tuple:
+    return request_card(row, oem.subject(row), "" if mailer.live() else mailer.us() or "your own address")
+
+
+def request_action(verb: str, rid: int, v: int) -> list:
+    """v = the draft version or reminder number the button was made for: an old button does nothing."""
+    row = cases.request(rid)
+    case = cases.find("id", row["case_id"])
+    name, cid, now = html.escape(row["oem"][:80]), case["id"], cases.now()
+    if case["state"] in cases.CLOSED:
+        return show_case(cid, "This case is closed")
+    if verb in ("send", "remind") and not mailer.enabled():
+        return ["🔑 Gmail is not set up yet: AK_GMAIL and AK_GMAIL_APP_PASSWORD are missing in .env. The draft is kept."]
+    if verb == "send" and cases.change_request(rid, ("draft",), {"draft_version": v}, status="sending", test_mode=not mailer.live(),
+                                               message_id=make_msgid("gembot", mailer.us().split("@")[1])):
+        cases.log(cid, "tap", what="send", request=rid, version=v)
+        cases.enqueue(cid, "mail", f"{rid}", request=rid, n=0)
+        return [f"📤 Sending to {name}…"]
+    if verb == "remind" and cases.change_request(rid, ("sent",), {"reminders": v - 1}, reminders=v, last_reminder_at=now):
+        cases.log(cid, "tap", what="remind", request=rid, n=v)
+        cases.enqueue(cid, "mail", f"{rid}-{v}", request=rid, n=v)
+        return [f"🔔 Sending the reminder to {name}…"]
+    if verb == "edit" and row["status"] == "draft" and row["draft_version"] == v:
+        return [(HOW_TO_EDIT.format(tag=request_tag(row)), "reply")]
+    if verb == "skip" and cases.change_request(rid, ("draft",), {"draft_version": v}, status="skipped"):
+        return [(f"⏭ {name} skipped.", [("🔍 Find others", f"c:oem:{cid}")])]
+    if verb == "again" and (new := cases.change_request(rid, ("unsure",), {"draft_version": v}, status="draft", draft_version=v + 1)):
+        return [_card(new)]
+    if verb == "sent" and cases.change_request(rid, ("unsure",), {"draft_version": v}, status="sent", sent_at=now):
+        oem.remind_later(row, 1)
+        return [f"✉️ Noted as sent to {name}. I watch for the answer."]
+    if verb == "received" and cases.change_request(rid, ("sent", "replied"), status="received"):
+        cases.move(cid, ("needs_oem",), "preparing")
+        return show_case(cid, f"✅ Letter of {name} received")
+    if verb == "refused" and cases.change_request(rid, ("sent", "replied"), status="refused"):
+        left = any(r["status"] not in cases.GIVEN_UP for r in cases.requests(cid))
+        return [(f"❌ {name} noted as refused." + ("" if left else " Nobody else is being asked for this bid."),
+                 [("🔍 Find others", f"c:oem:{cid}"), ("🗑 Drop", f"c:drop:{cid}")])]
+    return show_case(cid, "That button is out of date")
+
+
+def edit_request(rid: int, v: int, text: str) -> list:
+    """The owner's reply to the Edit message. Makes a new version; Send buttons of older ones stop working."""
+    change, lines = {}, text.strip().splitlines()
+    while lines and (m := re.match(r"\s*(to|subject)\s*:\s*(.+)", lines[0], re.I)):
+        change["email" if m.group(1).lower() == "to" else "subject"] = m.group(2).strip()
+        lines.pop(0)
+    if body := "\n".join(lines).strip():
+        change["body"] = body
+    if "email" in change:
+        change.update(email=change["email"].lower(), contact_url="given by you")
+        if not oem.EMAIL.fullmatch(change["email"]):
+            return [f"⚠️ {html.escape(change['email'][:80])} is not an email address. Nothing was changed."]
+    if len(change.get("body", "")) > MAX_BODY or len(change.get("subject", "")) > 200:
+        return [f"⚠️ Too long: at most {MAX_BODY} characters of text and 200 of subject. Nothing was changed."]
+    try:
+        row = change and cases.change_request(rid, ("draft",), {"draft_version": v}, draft_version=v + 1, **change)
+    except RuntimeError as e:
+        if "23505" in str(e):
+            return ["⚠️ That address already has an email for this bid. Nothing was changed."]
+        raise
+    return [_card(row)] if row else ["That draft has changed since or was sent already. Please use its newest message."]
+
+
+def add_oem(text: str) -> list:
+    m = re.match(r"/oem(?:@\w+)?\s+(\d{1,9})\s+(\S+)\s+(.+)", text.strip(), re.I | re.S)
+    if not m or not oem.EMAIL.fullmatch(m.group(2)):
+        return ["Send it like this: <code>/oem 3 name@company.com Company Name</code>"]
+    case = cases.find("id", m.group(1))
+    read = case and cases.last_read(case["id"])
+    if not read or case["state"] != "needs_oem":
+        return show_case(int(m.group(1)), "This case is not waiting for an OEM" if case else "")
+    rows, email = cases.requests(case["id"]), m.group(2).lower()
+    if sum(r["status"] not in cases.GIVEN_UP for r in rows) >= oem.MAX_OPEN:
+        return [f"{oem.MAX_OPEN} companies are being asked already. Skip one first."]
+    row = cases.add_request(case["id"], oem=" ".join(m.group(3).split())[:120], email=email, contact_url="given by you", **oem.draft(case, read, oem.firm()))
+    old = next((r for r in rows if r["email"] == email), None)
+    if not row and old:  # skipped or bounced before: the owner wants it after all
+        row = cases.change_request(old["id"], ("skipped", "bounced"), status="draft", draft_version=old["draft_version"] + 1)
+    return [_card(row)] if row else ["That address was asked for this bid already."]
 
 
 def open_case(draft: dict) -> list[str]:
@@ -150,6 +261,7 @@ def show_case(case_id: int, head: str = "") -> list[str]:
         return [f"There is no case {case_id}."]
     folder = cases.find("id", case_id)["drive_folder_id"]
     return ["\n".join(([f"<b>{head}</b>"] if head else []) + case_lines(rows[0])
+                      + request_lines(cases.requests(case_id))
                       + ([f'📁 <a href="{drive.link(folder)}">Files in Drive</a>'] if folder else []))]
 
 
@@ -226,6 +338,10 @@ def send_pdf(sid: str, bid: dict, reply_to) -> None:
 
 def on_message(m: dict) -> None:
     text = (m.get("text") or "").strip().lower()
+    edit = re.search(r"\bGB-(\d+) v(\d+)\b", (m.get("reply_to_message") or {}).get("text") or "")
+    if edit and text and not text.startswith("/") and cases.enabled():
+        CASE_WORKERS.submit(case_task, None, lambda: edit_request(int(edit.group(1)), int(edit.group(2)), m["text"]))
+        return
     if text.startswith("/watching"):
         bids = [b for b in state.load()["bids"].values() if b.get("status") == "watch"]
         bids.sort(key=lambda b: b.get("end") or "9999")
@@ -236,11 +352,14 @@ def on_message(m: dict) -> None:
         CASE_WORKERS.submit(case_task, None, lambda: tracker_messages(cases.tracker()))
     elif text.startswith("/case") and cases.enabled():
         CASE_WORKERS.submit(case_task, None, lambda: answer_case(m["text"]))
+    elif text.startswith("/oem") and cases.enabled():
+        CASE_WORKERS.submit(case_task, None, lambda: add_oem(m["text"]))
     elif text.startswith(("/help", "/start")):
         tg(TOKEN, "sendMessage", chat_id=CHAT,
            text="Daily bid cards arrive each morning.\nButtons: ⭐ Watch · ⏭ Skip · 📄 PDF\n/watching – your watch list"
                 + ("\n🚀 Go ahead appears on a bid once you Watch it\n/tracker – open cases\n"
-                   "/case – one case, by its number, GeM bid number or GeM document link" if cases.enabled() else ""))
+                   "/case – one case, by its number, GeM bid number or GeM document link\n"
+                   "/oem – ask one more company for a bid" if cases.enabled() else ""))
 
 
 def main() -> None:

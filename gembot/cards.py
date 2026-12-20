@@ -56,6 +56,31 @@ def case_lines(t: dict) -> list[str]:
     return L + [f"/case_{t['id']}"]
 
 
+REQUEST = {"draft": "📝 draft, waiting for your Send", "sending": "📤 being sent", "sent": "✉️ sent, no answer yet", "replied": "📬 answered",
+           "received": "✅ letter received", "refused": "❌ refused", "bounced": "↩️ not delivered", "skipped": "⏭ skipped",
+           "unsure": "❓ not sure if it was sent"}
+
+
+def request_lines(rows: list[dict]) -> list[str]:
+    return [f"🏭 {html.escape(r['oem'][:60])}: {REQUEST[r['status']]}" for r in rows]
+
+
+def request_tag(r: dict) -> str:
+    """Names the request and the version shown; a reply to the message is matched by it."""
+    return f"GB-{r['id']} v{r['draft_version']}"
+
+
+def request_card(r: dict, subject: str, test_to: str) -> tuple[str, list]:
+    """The whole email as it will go out. -> (text, buttons). test_to = our own address while in test mode."""
+    esc, page = html.escape, r["contact_url"]
+    L = [f"✉️ <b>Email to {esc(r['oem'][:80])}</b> · {request_tag(r)}", f"To: {esc(r['email'])}",
+         f'Address found <a href="{esc(page)}">on this page</a>' if page.startswith("http") else "Address given by you",
+         *([f"🧪 TEST MODE: this goes to {esc(test_to)}, not to the company"] if test_to else []),
+         "", f"<b>{esc(subject)}</b>", "", esc(r["body"])]
+    v = f"{r['id']}:{r['draft_version']}"
+    return "\n".join(L), [("📤 Send", f"o:send:{v}"), ("✏️ Edit", f"o:edit:{v}"), ("⏭ Skip", f"o:skip:{v}")]
+
+
 def tracker_messages(rows: list[dict]) -> list[str]:
     """One or more messages, each under Telegram's 4096-character limit."""
     if not rows:

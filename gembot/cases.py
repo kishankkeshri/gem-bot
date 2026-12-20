@@ -109,6 +109,11 @@ def open_cases() -> list:
     return store._req("GET", "bid_cases", params={"state": f"not.in.({','.join(CLOSED + ('finalized',))})", "select": "*", "order": "id"})
 
 
+def last_read(case_id: int) -> "dict | None":
+    rows = store._req("GET", "bid_case_events", params={"case_id": f"eq.{case_id}", "kind": "eq.read", "select": "detail", "order": "id.desc", "limit": "1"})
+    return rows[0]["detail"] if rows else None
+
+
 def files(case_id: int) -> list:
     """The current version of every file of a case."""
     return store._req("GET", "bid_files", params={"case_id": f"eq.{case_id}", "status": "neq.outdated", "select": "*", "order": "id"})
@@ -132,11 +137,12 @@ def move(case_id: int, came_from: tuple, to: str, **fields) -> bool:
     return True
 
 
-def enqueue(case_id: "int | None", kind: str, key: str = "", **payload) -> bool:
+def enqueue(case_id: "int | None", kind: str, key: str = "", after_minutes: float = 0, **payload) -> bool:
     """False = the same job is already waiting or running."""
+    later = {"run_after": _at(after_minutes)} if after_minutes else {}
     try:
         store._req("POST", "pipeline_jobs", prefer="return=minimal",
-                   body={"case_id": case_id, "kind": kind, "key": key, "payload": payload})
+                   body=dict(later, case_id=case_id, kind=kind, key=key, payload=payload))
         return True
     except RuntimeError as e:
         if "23505" in str(e):  # pipeline_jobs_open_idx
@@ -191,6 +197,49 @@ def set_file_status(file_id: int, status: str) -> None:
 
 def set_drive_file(file_id: int, drive_file_id: str) -> None:
     store._req("PATCH", "bid_files", params={"id": f"eq.{file_id}"}, body={"drive_file_id": drive_file_id}, prefer="return=minimal")
+
+
+def now() -> str:
+    """Whole seconds: Python 3.9 can't read back the fractions as Supabase writes them."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ── OEM requests ────────────────────────────────────────────────────────────
+GIVEN_UP = ("skipped", "refused", "bounced")
+
+
+def request(request_id: int) -> "dict | None":
+    rows = store._req("GET", "oem_requests", params={"id": f"eq.{request_id}", "select": "*"})
+    return rows[0] if rows else None
+
+
+def requests(case_id: int) -> list:
+    return store._req("GET", "oem_requests", params={"case_id": f"eq.{case_id}", "select": "*", "order": "id"})
+
+
+def add_request(case_id: int, **fields) -> "dict | None":
+    """None = this address was asked for this bid already."""
+    rows = store._req("POST", "oem_requests", params={"on_conflict": "case_id,email"}, body=dict(fields, case_id=case_id),
+                      prefer="resolution=ignore-duplicates,return=representation")
+    return rows[0] if rows else None
+
+
+def change_request(request_id: int, came_from: tuple, where: "dict | None" = None, **fields) -> "dict | None":
+    """Change a request only if it still is as the button or job believes. None = it has moved on."""
+    rows = store._req("PATCH", "oem_requests", body=fields, prefer="return=representation",
+                      params={"id": f"eq.{request_id}", "status": f"in.({','.join(came_from)})", **{k: f"eq.{v}" for k, v in (where or {}).items()}})
+    return rows[0] if rows else None
+
+
+def awaiting_mail() -> list:
+    """Requests of open cases that an email may still be about."""
+    return store._req("GET", "oem_requests", params={"status": "in.(sent,replied,received)", "order": "id",
+                                                     "select": "*,bid_cases!inner(state)", "bid_cases.state": f"not.in.({','.join(CLOSED)})"})
+
+
+def seen_mail(case_ids: set) -> set:
+    rows = store._req("GET", "bid_case_events", params={"kind": "eq.mail", "case_id": f"in.({','.join(map(str, case_ids))})", "select": "detail"})
+    return {r["detail"]["id"] for r in rows}
 
 
 # ── the worker's queue ──────────────────────────────────────────────────────

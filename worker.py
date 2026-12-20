@@ -25,14 +25,15 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from gembot import cases, deep_read, drive, files, gem_files, gemini, pdf, state  # noqa: E402
-from gembot.cards import tg  # noqa: E402
+from gembot import cases, deep_read, drive, files, gem_files, gemini, mailer, oem, pdf, state  # noqa: E402
+from gembot.cards import request_card, tg  # noqa: E402
 from gembot.cases import Wait  # noqa: E402
 from gembot.sources import gem, iitism  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30))
 POLL_SECONDS = 20
 RECHECK_HOUR = 10  # after the 07:30 run
+INBOX_MINUTES = 10
 GRACE = timedelta(hours=3)  # GeM posts an automatic extension up to an hour after the bid closed
 NEEDS_REREAD = ("collecting", "reading", "blocked", "needs_oem", "preparing", "ready")
 
@@ -199,9 +200,14 @@ def read(job: dict) -> None:
     reasons = [b["reason"] for b in r["blockers"]]
     accepted = case["override_at"] and set(reasons) <= {b["reason"] for b in (case["blocker"] or {}).get("items", [])}
     blocked = bool(reasons) and not accepted  # Continue anyway holds until a new blocker turns up
+    asked = cases.requests(case["id"])
+    if any(q["status"] == "received" for q in asked):
+        r["next"] = "preparing"  # the letter is here
     to = "blocked" if blocked else r["next"]
     if cases.move(case["id"], ("reading",), to, **({"blocker": {"items": r["blockers"], "next": r["next"]}, "override_at": None} if blocked else {})):
         _report_read(case, r, blocked)
+        if to == "needs_oem" and not asked:
+            cases.enqueue(case["id"], "oem")
 
 
 def _report_read(case: dict, r: dict, blocked: bool) -> None:
@@ -250,7 +256,151 @@ def to_drive(job: dict) -> None:
         drive.sync(case)
 
 
-HANDLERS = {"collect": collect, "drive": to_drive, "read": read}
+# ── oem: who can give the letter, the emails, and their answers ─────────────
+def show_request(case: dict, row: dict) -> None:
+    text, buttons = request_card(row, oem.subject(row), "" if mailer.live() else mailer.us() or "your own address")
+    say(text, buttons)
+
+
+def find_oems(job: dict) -> None:
+    case = cases.find("id", job["case_id"])
+    read_ = cases.last_read(case["id"])
+    if case["state"] != "needs_oem" or not read_:
+        return
+    rows, esc = cases.requests(case["id"]), html.escape
+    drafts = [r for r in rows if r["status"] == "draft"]
+    for r in drafts:  # shown again: the first message may be far up, or was never sent
+        show_request(case, r)
+    room = oem.MAX_OPEN - sum(r["status"] not in cases.GIVEN_UP for r in rows)
+    if room <= 0:
+        if not drafts:
+            say(f"🏭 {title(case)}\n{oem.MAX_OPEN} companies are being asked already.")
+        return
+    made, no_address = 0, []
+    for c in oem.find(case, read_, [r["oem"] for r in rows]):
+        if made == room:
+            break
+        found = oem.address(c)
+        row = found and cases.add_request(case["id"], oem=c["name"][:120], email=found[0], contact_url=found[1],
+                                          **oem.draft(case, read_, oem.firm()))
+        if row:
+            made += 1
+            show_request(case, row)
+        elif not found:
+            no_address.append(c)
+    L = [f"🏭 {title(case)}", f"{made} email draft(s) ready. Nothing is sent until you tap Send." if made else "<b>I found no company with a public email address.</b>"]
+    if no_address:
+        L += ["", "No email address on these companies' own sites. You can call them or use their form:",
+              *(f'• <a href="{esc(c["website"])}">{esc(c["name"][:60])}</a> – {esc(c["why"][:120])}' for c in no_address[:6] if c["website"].startswith("http"))]
+    L += ["", f"To add a company yourself: <code>/oem {case['id']} name@company.com Company Name</code>"]
+    say("\n".join(L), [("🔍 Find others", f"c:oem:{case['id']}"), ("🗑 Drop", f"c:drop:{case['id']}")])
+
+
+def mail(job: dict) -> None:
+    """Only a Send tap makes this job. n = 0 for the request, 1 or 2 for a reminder."""
+    rid, n = job["payload"]["request"], job["payload"]["n"]
+    row, case = cases.request(rid), cases.find("id", job["case_id"])
+    name = html.escape(row["oem"][:80])
+    if case["state"] in cases.CLOSED:
+        cases.change_request(rid, ("sending",), status="skipped")
+        say(f"⏭ {title(case)}\nThe email to {name} was not sent: the case is closed.")
+        return
+    try:
+        to = mailer.send(rid, n, again=job["attempts"] > 1)
+    except mailer.Refused as e:
+        if n == 0 and (row := cases.change_request(rid, ("sending",), status="draft", draft_version=row["draft_version"] + 1)):
+            say(f"❌ {title(case)}\nThe email to {name} did not go out: {html.escape(str(e))}. Check the address and send again.")
+            show_request(case, row)
+        elif n:
+            say(f"❌ {title(case)}\nThe reminder to {name} did not go out: {html.escape(str(e))}.")
+        return
+    except mailer.Unsure:
+        if n == 0:
+            cases.change_request(rid, ("sending",), status="unsure")
+        say(f"❓ {title(case)}\nThe line broke while sending to {name}, and the email is not in Gmail's Sent folder. Please look in Gmail. "
+            "I will not send it again by myself.",
+            [("It was sent", f"o:sent:{rid}:{row['draft_version']}"), ("Make it a draft again", f"o:again:{rid}:{row['draft_version']}")] if n == 0 else None)
+        return
+    if n == 0 and not cases.change_request(rid, ("sending",), status="sent", sent_at=cases.now()):
+        return
+    sent(case, row, to, n)
+
+
+def sent(case: dict, row: dict, to: str, n: int = 0) -> None:
+    cases.log(case["id"], "sent", request=row["id"], reminder=n, test=row["test_mode"])
+    oem.remind_later(row, n + 1)
+    say(f"{'🔔 Reminder' if n else '📤 Email'} sent to <b>{html.escape(row['oem'][:80])}</b> ({html.escape(to)})\n{title(case)}\n"
+        f"I check for an answer every {INBOX_MINUTES} minutes.",
+        [("✅ Letter received", f"o:received:{row['id']}:0"), ("❌ They refused", f"o:refused:{row['id']}:0")])
+
+
+def remind(job: dict) -> None:
+    """Offers a reminder; sending it takes a tap."""
+    row, case, n = cases.request(job["payload"]["request"]), cases.find("id", job["case_id"]), job["payload"]["n"]
+    if row["status"] != "sent" or row["reminders"] != n - 1 or case["state"] != "needs_oem":
+        return
+    say(f"⏰ {title(case)}\nNo answer from <b>{html.escape(row['oem'][:80])}</b> for {oem.REMIND_DAYS} days. Send this reminder ({n} of {oem.MAX_REMINDERS})?\n\n"
+        + html.escape(oem.reminder(row, oem.firm()).split("\n\n-----")[0]) + "\n\n<i>Your first email is quoted below it.</i>",
+        [("📤 Send reminder", f"o:remind:{row['id']}:{n}"), ("❌ They refused", f"o:refused:{row['id']}:0")])
+
+
+def check_inbox() -> None:
+    rows = cases.awaiting_mail() if mailer.enabled() else []
+    if not rows:
+        return
+    for row, kind, mid, message in mailer.answers(rows, cases.seen_mail({r["case_id"] for r in rows})):
+        case = cases.find("id", row["case_id"])
+        try:
+            _answer(case, row, kind, message)
+        except Exception as e:  # noqa: BLE001 - one odd email must not hide the next
+            print(f"mail case {case['id']}: {e.__class__.__name__}", flush=True)
+            say(f"📬 {title(case)}\nThere is an email about <b>{html.escape(row['oem'][:80])}</b> that I could not handle. Please open it in Gmail.")
+        cases.log(case["id"], "mail", id=mid, request=row["id"], what=kind)
+
+
+def _answer(case: dict, row: dict, kind: str, message) -> None:
+    who, esc = f"<b>{html.escape(row['oem'][:80])}</b>", html.escape
+    if kind == "bounce":
+        cases.change_request(row["id"], ("sent",), status="bounced")
+        say(f"↩️ {title(case)}\nThe email to {who} ({esc(row['email'])}) could not be delivered. If you find a better address:\n"
+            f"<code>/oem {case['id']} name@company.com {esc(row['oem'][:60])}</code>")
+        return
+    text = mailer.text_of(message)
+    if kind == "auto":
+        say(f"🤖 {title(case)}\nAutomatic answer from {who}, so I keep waiting:\n\n{esc(text[:500])}")
+        return
+    if kind == "maybe":
+        say(f"📨 {title(case)}\nThis email came from {who}, but it is not an answer to ours. Open it in Gmail if it matters:\n"
+            f"<i>{esc(str(message.get('Subject') or 'no subject')[:150])}</i>")
+        return
+    cases.change_request(row["id"], ("sent", "replied"), status="replied", replied_at=cases.now(),
+                         reply={"from": str(message.get("From"))[:200], "text": text[:5000]})
+    L = [f"📬 {title(case)}", f"Answer from {who}:", "", esc(text[:1800]) + ("…\n(the rest is in Gmail)" if len(text) > 1800 else "")]
+    for name, data in mailer.attachments(message):
+        L.append(_keep_attachment(case, row, name, data))
+    if drive.enabled():
+        cases.enqueue(case["id"], "drive")
+    say("\n".join(L), [("✅ Letter received", f"o:received:{row['id']}:0"), ("❌ They refused", f"o:refused:{row['id']}:0")])
+
+
+def _keep_attachment(case: dict, row: dict, name: str, data: bytes) -> str:
+    """Save it and say whether it names this bid and our firm. -> a line for the message"""
+    files.CASES.mkdir(parents=True, exist_ok=True)
+    full = f"{row['oem'][:40]}: {name}"
+    with tempfile.TemporaryDirectory(dir=files.CASES) as tmp:
+        f = Path(tmp) / "file"
+        f.write_bytes(data)
+        files.keep(case["id"], "oem_letter", full, f)
+    saved = [x for x in cases.files(case["id"]) if x["kind"] == "oem_letter" and x["name"].startswith(full)]
+    words = deep_read._letters(" ".join(p for x in saved for p in files.load(case["id"], x)["pages"]))
+    if not words:
+        return f"📎 {html.escape(name)} – I can't read it, please check it yourself"
+    lacks = [what for what, needle in (("the bid number", case["bid_ref"].split(":", 1)[-1]), ("our firm's name", oem.firm()["name"]))
+             if deep_read._letters(needle) not in words]
+    return f"📎 {html.escape(name)} – " + (f"⚠️ does not name {' or '.join(lacks)}" if lacks else "names this bid and our firm")
+
+
+HANDLERS = {"collect": collect, "drive": to_drive, "read": read, "oem": find_oems, "mail": mail, "remind": remind}
 
 
 # ── the loop ────────────────────────────────────────────────────────────────
@@ -313,7 +463,7 @@ def main() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit("another worker is already running")
-    started = False
+    started, inbox_at, told = False, 0.0, ""
     while True:
         job = None
         try:
@@ -322,6 +472,16 @@ def main() -> None:
                 started = True
                 print("worker ready", flush=True)
             recheck_open_cases()
+            if time.time() >= inbox_at:
+                inbox_at = time.time() + INBOX_MINUTES * 60
+                try:
+                    check_inbox()
+                    told = ""
+                except Wait as e:
+                    print(f"inbox: {e}", flush=True)
+                    if e.tell and e.tell != told:
+                        told = e.tell
+                        say(told)
             job = cases.claim(HANDLERS)
             if job:
                 run(job)

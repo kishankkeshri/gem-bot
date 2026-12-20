@@ -62,7 +62,7 @@ Rules:
 # ── reading ─────────────────────────────────────────────────────────────────
 def load_docs(case_id: int) -> "tuple[list, list]":
     """-> (documents to read, names of the files that could not be)."""
-    rows = sorted(cases.files(case_id), key=lambda f: (ORDER.index(f["kind"]) if f["kind"] in ORDER else len(ORDER), f["id"]))
+    rows = sorted((f for f in cases.files(case_id) if f["kind"] != "oem_letter"), key=lambda f: (ORDER.index(f["kind"]) if f["kind"] in ORDER else len(ORDER), f["id"]))
     docs, missing, room = [], [], MAX_ORIGINALS
     for f in rows:
         doc = dict(files.load(case_id, f), name=f["name"], kind=f["kind"], original=None)

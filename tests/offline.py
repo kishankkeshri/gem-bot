@@ -7,7 +7,7 @@ from unittest import mock
 assert os.environ["TEST_API"].startswith("http://127.0.0.1:")
 os.environ.update(SUPABASE_URL=os.environ["TEST_API"], SUPABASE_SERVICE_ROLE_KEY=os.environ["TEST_KEY"], SUPABASE_SYNC="1",
                   PIPELINE="test", TELEGRAM_BOT_TOKEN="test", TELEGRAM_CHAT_ID="1", GEMINI_API_KEY="test", GEMINI_DEEP_API_KEY="",
-                  GOOGLE_REFRESH_TOKEN="")
+                  GOOGLE_REFRESH_TOKEN="", AK_GMAIL="us@gmail.com", AK_GMAIL_APP_PASSWORD="")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import requests  # noqa: E402

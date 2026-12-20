@@ -99,7 +99,7 @@ def root(api: Drive) -> str:
 
 
 def sync(case: dict) -> None:
-    """Make the case's folders and put every file of the bid in the first. A replaced file stays, marked OLD."""
+    """Make the case's folders and put every file where it belongs. A replaced file stays, marked OLD."""
     api, cid = Drive(), str(case["id"])
     have = api.tagged(cid)
     new = "folder" not in have
@@ -115,7 +115,7 @@ def sync(case: dict) -> None:
         if role in have:
             file_id = have[role]["id"]
         elif new or not f["drive_file_id"]:  # else the owner binned it: leave it there
-            file_id = api.upload(cid, role, _name(f), part["bid"], (files.CASES / cid / f["path"]).read_bytes())
+            file_id = api.upload(cid, role, _name(f), part["oem" if f["kind"] == "oem_letter" else "bid"], (files.CASES / cid / f["path"]).read_bytes())
         else:
             continue
         if file_id != f["drive_file_id"]:

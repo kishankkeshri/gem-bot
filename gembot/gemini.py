@@ -47,8 +47,8 @@ def _post(model: str, method: str, body: dict, timeout: int) -> dict:
     raise BadAnswer(f"Gemini {r.status_code}: {r.json().get('error', {}).get('message', '')[:150]}")
 
 
-def ask(case_id: int, model: str, parts: list, schema: dict, what: str) -> dict:
-    """-> {"answer": the JSON, "model": str, "tokens": int}"""
+def ask(case_id: int, model: str, parts: list, schema: dict, what: str, search: bool = False) -> dict:
+    """-> {"answer": the JSON, "model": str, "tokens": int}. search = may look things up with Google."""
     contents = {"contents": [{"role": "user", "parts": parts}]}
     need = _post(model, "countTokens", contents, 120)["totalTokens"] + MAX_OUTPUT
     cap = int(os.environ.get("GEMINI_MONTHLY_TOKENS") or DEFAULT_CAP)
@@ -57,7 +57,7 @@ def ask(case_id: int, model: str, parts: list, schema: dict, what: str) -> dict:
         raise Wait("monthly token cap", 720, f"🧮 This month's Gemini limit is reached ({used:,} of {cap:,} tokens used). Cases wait until "
                                              "next month, or until you raise GEMINI_MONTHLY_TOKENS in .env.")
     got = _post(model, "generateContent", dict(contents, generationConfig={
-        "responseMimeType": "application/json", "responseSchema": schema, "maxOutputTokens": MAX_OUTPUT}), 600)
+        "responseMimeType": "application/json", "responseSchema": schema, "maxOutputTokens": MAX_OUTPUT}, **({"tools": [{"google_search": {}}]} if search else {})), 600)
     total = got.get("usageMetadata", {}).get("totalTokenCount", 0)
     log(case_id, "tokens", total=total, model=model, what=what)  # before parsing: a useless answer is billed too
     first = (got.get("candidates") or [{}])[0]
