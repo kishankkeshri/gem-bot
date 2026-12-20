@@ -103,6 +103,8 @@ def sync(case: dict) -> None:
     api, cid = Drive(), str(case["id"])
     have = api.tagged(cid)
     new = "folder" not in have
+    if new:  # Google goes on listing what was inside a binned folder for a minute
+        have = {}
     top = api.folder(have, cid, "folder", f"{case['bid_ref'].replace('/', '-')} {case['title'][:60]}", root(api) if new else None)
     if top != case["drive_folder_id"]:
         cases.update(case["id"], drive_folder_id=top)

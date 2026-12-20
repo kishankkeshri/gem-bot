@@ -155,7 +155,8 @@ class Drive(unittest.TestCase):
         self.assertEqual(self.bid_docs(), [])
         self.assertEqual(cases.find("id", self.id)["drive_folder_id"], top)
         self.api.made[top]["binned"] = True  # the whole folder gone: a later run makes a full new one
-        self.work()
+        with mock.patch.object(self.api, "binned", lambda f: f.get("binned")):  # Google lists its contents a little longer
+            self.work()
         self.assertEqual(self.bid_docs(), ["a.txt"])
         self.assertNotEqual(cases.find("id", self.id)["drive_folder_id"], top)
 
