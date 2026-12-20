@@ -258,7 +258,7 @@ def to_drive(job: dict) -> None:
 
 # ── oem: who can give the letter, the emails, and their answers ─────────────
 def show_request(case: dict, row: dict) -> None:
-    text, buttons = request_card(row, oem.subject(row), "" if mailer.live() else mailer.us() or "your own address")
+    text, buttons = request_card(row, oem.subject(row), "" if mailer.live() else mailer.us() or "your own address", row["email"].split("@")[1] in oem.FREE)
     say(text, buttons)
 
 

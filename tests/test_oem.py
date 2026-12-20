@@ -158,6 +158,15 @@ class Oem(unittest.TestCase):
         self.web["https://nomail.in"] = "Mail: nomailmills@gmail.com."
         self.assertEqual(oem.address(self.found[1])[0], "nomailmills@gmail.com")
 
+    def test_sister_domain_beats_a_dealers_free_address(self):
+        page = "dealer1380@gmail.com info@otherdealer.com sales.mfd@labindia.com"
+        self.web = {"https://labindia-analytical.com": page}
+        self.found = [{"name": "Lab", "website": "https://labindia-analytical.com", "contact_page": "", "why": ""}]
+        self.assertEqual(self.draft()["email"], "sales.mfd@labindia.com")
+        self.assertNotIn("free mail", self.said[0][0])
+        row = dict(cases.requests(self.id)[0], email="dealer1380@gmail.com")
+        self.assertIn("free mail", bot._card(row)[0])
+
     def test_home_network_and_listing_sites_are_never_opened(self):
         for ip in ("192.168.29.19", "127.0.0.1", "10.0.0.2", "169.254.1.1", "::1"):
             with mock.patch.object(oem.socket, "getaddrinfo", lambda *a, ip=ip: [(0, 0, 0, "", (ip, 0))]):

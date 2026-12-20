@@ -70,11 +70,12 @@ def request_tag(r: dict) -> str:
     return f"GB-{r['id']} v{r['draft_version']}"
 
 
-def request_card(r: dict, subject: str, test_to: str) -> tuple[str, list]:
+def request_card(r: dict, subject: str, test_to: str, free_mail: bool = False) -> tuple[str, list]:
     """The whole email as it will go out. -> (text, buttons). test_to = our own address while in test mode."""
     esc, page = html.escape, r["contact_url"]
     L = [f"✉️ <b>Email to {esc(r['oem'][:80])}</b> · {request_tag(r)}", f"To: {esc(r['email'])}",
          f'Address found <a href="{esc(page)}">on this page</a>' if page.startswith("http") else "Address given by you",
+         *(["⚠️ A free mail address: check on that page that it is the company's own and not a dealer's"] if free_mail and page.startswith("http") else []),
          *([f"🧪 TEST MODE: this goes to {esc(test_to)}, not to the company"] if test_to else []),
          "", f"<b>{esc(subject)}</b>", "", esc(r["body"])]
     v = f"{r['id']}:{r['draft_version']}"

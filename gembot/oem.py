@@ -119,13 +119,25 @@ def _domain(host: str) -> str:
     return ".".join(parts[-3:] if len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3 else parts[-2:])
 
 
+def _rank(address_: str, home: str) -> int:
+    """0 = the site's own domain, 1 = a sister domain (labindia.com for labindia-analytical.com), 2 = free mail, 3 = somebody else's.
+    Free mail comes last: on a big company's page it is usually a dealer's."""
+    domain = _domain(address_.split("@")[1])
+    a, b = domain.split(".")[0], home.split(".")[0]
+    if domain == home:
+        return 0
+    if domain in FREE:
+        return 2
+    return 1 if min(len(a), len(b)) >= 5 and (a.startswith(b) or b.startswith(a)) else 3
+
+
 def _best(soup: BeautifulSoup, home: str) -> "str | None":
     links = [unquote(a["href"][7:].split("?")[0]) for a in soup.find_all("a", href=re.compile("^mailto:", re.I))]
     for tag in soup(["script", "style"]):
         tag.decompose()
     found = dict.fromkeys(m.group(0).lower().rstrip(".") for t in (*links, soup.get_text(" ")) for m in EMAIL.finditer(t))
-    ok = [e for e in found if not WRONG_DESK.search(e) and (_domain(e.split("@")[1]) == home or e.split("@")[1] in FREE)]
-    return min(ok, key=lambda e: (e.split("@")[1] in FREE, not RIGHT_DESK.search(e)), default=None)
+    ok = [e for e in found if not WRONG_DESK.search(e) and _rank(e, home) < 3]
+    return min(ok, key=lambda e: (_rank(e, home), not RIGHT_DESK.search(e)), default=None)
 
 
 # ── what we write ───────────────────────────────────────────────────────────

@@ -167,7 +167,7 @@ def on_request_button(q: dict, verb: str, request_id: str, version: str) -> None
 
 
 def _card(row: dict) -> tuple:
-    return request_card(row, oem.subject(row), "" if mailer.live() else mailer.us() or "your own address")
+    return request_card(row, oem.subject(row), "" if mailer.live() else mailer.us() or "your own address", row["email"].split("@")[1] in oem.FREE)
 
 
 def request_action(verb: str, rid: int, v: int) -> list:
