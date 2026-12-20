@@ -62,7 +62,7 @@ Rules:
 # ── reading ─────────────────────────────────────────────────────────────────
 def load_docs(case_id: int) -> "tuple[list, list]":
     """-> (documents to read, names of the files that could not be)."""
-    rows = sorted((f for f in cases.files(case_id) if f["kind"] != "oem_letter"), key=lambda f: (ORDER.index(f["kind"]) if f["kind"] in ORDER else len(ORDER), f["id"]))
+    rows = sorted((f for f in cases.files(case_id) if f["kind"] not in files.OURS + ("oem_letter",)), key=lambda f: (ORDER.index(f["kind"]) if f["kind"] in ORDER else len(ORDER), f["id"]))
     docs, missing, room = [], [], MAX_ORIGINALS
     for f in rows:
         doc = dict(files.load(case_id, f), name=f["name"], kind=f["kind"], original=None)
@@ -205,7 +205,7 @@ def decide(case: dict, docs: list, read_: dict, entity: "dict | None" = None) ->
 
 
 def model() -> str:
-    return os.environ.get("GEMINI_DEEP_MODEL") or "gemini-4-carbon"
+    return gemini.deep_model()
 
 
 # ── the full list, as a text file for the chat ──────────────────────────────

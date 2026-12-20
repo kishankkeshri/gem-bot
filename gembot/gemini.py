@@ -23,6 +23,10 @@ class BadAnswer(RuntimeError):
     """Cut off, blocked or not the JSON asked for. Counts as a failed attempt."""
 
 
+def deep_model() -> str:
+    return os.environ.get("GEMINI_DEEP_MODEL") or "gemini-4-carbon"
+
+
 def used_this_month() -> int:
     start = datetime.now(timezone.utc).strftime("%Y-%m-01T00:00:00Z")
     rows = store._req("GET", "bid_case_events", params={"kind": "eq.tokens", "created_at": f"gte.{start}", "select": "n:detail->total"})

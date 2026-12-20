@@ -82,6 +82,21 @@ def request_card(r: dict, subject: str, test_to: str, free_mail: bool = False) -
     return "\n".join(L), [("📤 Send", f"o:send:{v}"), ("✏️ Edit", f"o:edit:{v}"), ("⏭ Skip", f"o:skip:{v}")]
 
 
+def question_message(case: dict, open_: list[dict], version: str) -> tuple[str, None]:
+    """What the forms ask and only the owner knows. A reply is matched by the tag in the first line."""
+    L = [f"❓ <b>Questions for the forms of case {case['id']}</b> · QA-{case['id']} v{version}",
+         "Reply to <b>this</b> message, one line per question, like <code>2: Dhanbad</code>. A dash leaves a blank empty: <code>3: -</code>"]
+    form = None
+    for i, q in enumerate(open_):
+        part = ([f"\n<b>{html.escape(q['form'][:80])}</b>"] if q["form"] != form else []) + [f"{q['n']}. {html.escape(q['text'][:200])}"]
+        part += [f"    {chr(97 + k)}) {html.escape(o[:80])}" for k, o in enumerate(q["options"])]
+        if len("\n".join(L + part)) > 3800:
+            L.append(f"\n…and {len(open_) - i} more after these.")
+            break
+        L, form = L + part, q["form"]
+    return "\n".join(L), None
+
+
 def tracker_messages(rows: list[dict]) -> list[str]:
     """One or more messages, each under Telegram's 4096-character limit."""
     if not rows:

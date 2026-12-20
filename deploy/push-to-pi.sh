@@ -38,7 +38,8 @@ echo "==> Secrets and firm details (never in git)"
 ssh "$PI" 'mkdir -p ~/gem-bot/config ~/gem-bot/data'
 scp -q "$ROOT/.env" "$PI:gem-bot/.env"
 scp -q "$ROOT/config/entities.yaml" "$PI:gem-bot/config/entities.yaml"
-ssh "$PI" 'chmod 600 ~/gem-bot/.env ~/gem-bot/config/entities.yaml'
+rsync -rt --delete -e "ssh ${SSH_OPTS[*]}" "$ROOT/config/firm/" "$PI:gem-bot/config/firm/"
+ssh "$PI" 'chmod 600 ~/gem-bot/.env ~/gem-bot/config/entities.yaml ~/gem-bot/config/firm/*; chmod 700 ~/gem-bot/config/firm'
 
 if ssh "$PI" 'test -f ~/gem-bot/data/seen.json'; then
   echo "==> State: the Pi already has its own (it is the live copy) - not overwriting"

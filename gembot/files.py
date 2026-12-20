@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import shutil
+import tempfile
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -21,6 +22,7 @@ from pypdf import PdfReader
 from gembot import cases, gem_files, pdf
 
 CASES = cases.ROOT / "data" / "cases"
+OURS = ("draft", "paper", "signed")  # kinds of file the bot makes: forms filled, copies of certificates, forms signed
 MAX_ROWS = 3000            # per sheet
 MAX_MEMBERS = 40           # in a zip
 MAX_UNZIPPED = 100 * 1024 * 1024
@@ -131,6 +133,21 @@ def keep(case_id: int, kind: str, name: str, tmp: Path, url: "str | None" = None
     cases.record_file(case_id, kind, name, source_url=url, sha256=sha, path=rel, pages=len(doc["pages"]),
                       status="partly_read" if doc["unread"] else "read")
     return not (old and old["sha256"] == sha)
+
+
+def save(case_id: int, kind: str, made: dict) -> bool:
+    """Record what the bot made itself: {name: bytes} is now everything of this kind. -> did anything change?"""
+    have = {f["name"]: f for f in cases.files(case_id) if f["kind"] == kind}
+    for name, data in made.items():
+        with tempfile.NamedTemporaryFile(dir=CASES, delete=False) as tmp:
+            tmp.write(data)
+        sha, rel = _place(case_id, kind, Path(tmp.name), "pdf")
+        if name not in have or have[name]["sha256"] != sha:
+            cases.record_file(case_id, kind, name, sha256=sha, path=rel, status="read")
+    gone = [f for name, f in have.items() if name not in made]
+    for f in gone:
+        cases.set_file_status(f["id"], "outdated")
+    return {n: f["sha256"] for n, f in have.items()} != {n: hashlib.sha256(d).hexdigest() for n, d in made.items()}
 
 
 def _unreadable(case_id: int, kind: str, name: str, tmp: Path, url, why: str) -> bool:

@@ -17,6 +17,7 @@ from gembot.sources import gem
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOSED = ("filed", "dropped", "expired")
+FILLING = ("needs_oem", "preparing", "ready")  # states in which the buyer's forms are filled
 REOPENABLE = ("dropped", "expired")
 GEM_BID = r"GEM/\d{4}/B/\d+"
 MAX_ATTEMPTS = 3
@@ -112,6 +113,12 @@ def open_cases() -> list:
 def last_read(case_id: int) -> "dict | None":
     rows = store._req("GET", "bid_case_events", params={"case_id": f"eq.{case_id}", "kind": "eq.read", "select": "detail", "order": "id.desc", "limit": "1"})
     return rows[0]["detail"] if rows else None
+
+
+def events(case_id: int, kind: str) -> list:
+    """The details of every event of one kind, oldest first."""
+    rows = store._req("GET", "bid_case_events", params={"case_id": f"eq.{case_id}", "kind": f"eq.{kind}", "select": "detail", "order": "id"})
+    return [r["detail"] for r in rows]
 
 
 def files(case_id: int) -> list:

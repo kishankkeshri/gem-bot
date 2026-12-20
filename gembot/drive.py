@@ -22,6 +22,7 @@ TOKEN = "https://oauth2.googleapis.com/token"
 FOLDER = "application/vnd.google-apps.folder"
 ROOT = "Gem-bot bids"
 PARTS = {"bid": "1 Bid documents", "oem": "2 OEM", "submit": "3 To submit", "final": "4 Final"}
+FOLDER_OF = {"oem_letter": "oem", "draft": "submit", "paper": "submit", "signed": "final"}  # every other kind: "bid"
 OLD = "OLD - "
 
 
@@ -114,8 +115,10 @@ def sync(case: dict) -> None:
     for role, f in current.items():
         if role in have:
             file_id = have[role]["id"]
+            if have[role]["name"].startswith(OLD):  # current again
+                api.rename(file_id, have[role]["name"][len(OLD):])
         elif new or not f["drive_file_id"]:  # else the owner binned it: leave it there
-            file_id = api.upload(cid, role, _name(f), part["oem" if f["kind"] == "oem_letter" else "bid"], (files.CASES / cid / f["path"]).read_bytes())
+            file_id = api.upload(cid, role, _name(f), part[FOLDER_OF.get(f["kind"], "bid")], (files.CASES / cid / f["path"]).read_bytes())
         else:
             continue
         if file_id != f["drive_file_id"]:

@@ -144,6 +144,16 @@ class Drive(unittest.TestCase):
         self.work()
         self.assertEqual(self.bid_docs(), ["OLD - a.txt", "a.txt"])
 
+    def test_our_forms_go_to_their_folders_and_lose_the_old_mark_when_current_again(self):
+        self.keep("a", "one")
+        for kinds in (("draft", "signed"), ("draft",), ("draft", "signed")):
+            for kind in ("draft", "signed"):
+                files.save(self.id, kind, {"Form.pdf": kind.encode()} if kind in kinds else {})
+            self.work()
+            self.assertIn(f"{self.top}/3 To submit/Form.pdf", self.api.tree())
+            self.assertIn(f"{self.top}/4 Final/{'' if 'signed' in kinds else 'OLD - '}Form.pdf", self.api.tree())
+        self.assertEqual(self.bid_docs(), ["a.txt"])
+
     def test_what_the_owner_does_is_respected(self):
         self.keep("a", "one")
         self.work()

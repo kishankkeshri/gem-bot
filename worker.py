@@ -25,8 +25,8 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from gembot import cases, deep_read, drive, files, gem_files, gemini, mailer, oem, pdf, state  # noqa: E402
-from gembot.cards import request_card, tg  # noqa: E402
+from gembot import cases, deep_read, drive, files, forms, gem_files, gemini, mailer, oem, pdf, state  # noqa: E402
+from gembot.cards import question_message, request_card, tg  # noqa: E402
 from gembot.cases import Wait  # noqa: E402
 from gembot.sources import gem, iitism  # noqa: E402
 
@@ -167,7 +167,7 @@ def _keep_text(cid: int, kind: str, name: str, text: str, tmp: Path) -> bool:
 
 
 def _report_files(case: dict, new_end: "str | None", changed: bool) -> None:
-    rows = cases.files(case["id"])
+    rows = [f for f in cases.files(case["id"]) if f["kind"] not in files.OURS]
     icon = {"read": "✅", "partly_read": "🟠", "unsupported": "✋", "failed": "❌", "pending": "❌"}
     L = [f"📂 {title(case)}"]
     if new_end:
@@ -208,6 +208,8 @@ def read(job: dict) -> None:
         _report_read(case, r, blocked)
         if to == "needs_oem" and not asked:
             cases.enqueue(case["id"], "oem")
+        if to != "blocked":
+            cases.enqueue(case["id"], "forms")
 
 
 def _report_read(case: dict, r: dict, blocked: bool) -> None:
@@ -401,7 +403,66 @@ def _keep_attachment(case: dict, row: dict, name: str, data: bytes) -> str:
     return f"📎 {html.escape(name)} – " + (f"⚠️ does not name {' or '.join(lacks)}" if lacks else "names this bid and our firm") + part
 
 
-HANDLERS = {"collect": collect, "drive": to_drive, "read": read, "oem": find_oems, "mail": mail, "remind": remind}
+# ── forms: the buyer's annexures, filled in and - after a tap - signed ───────
+def fill_forms(job: dict) -> None:
+    """'sign' in the job = the owner tapped Apply signature on exactly this version of the forms."""
+    case = cases.find("id", job["case_id"])
+    read_ = cases.last_read(case["id"])
+    if case["state"] not in cases.FILLING or not read_:
+        return
+    cid, esc, sign = case["id"], html.escape, job["payload"].get("sign")
+    sheets = forms.sheets(case, ask=True)
+    said, asked = forms.answers(cid), forms.questions(sheets)
+    open_ = [q for q in asked if q["key"] not in said]
+    version = forms.version(sheets, said)
+    if sign and (open_ or sign != version):
+        say(f"✋ {title(case)}\nNothing was signed: the forms have changed since that message. Please look at them again.")
+        sign = None
+
+    made, failed = forms.make(case, sheets, said, signed=bool(sign))
+    if sign:
+        files.save(cid, "signed", made)
+        cases.log(cid, "signed", version=version, names=list(made))
+    else:
+        papers = forms.papers(case, read_)
+        files.save(cid, "paper", papers)
+        if files.save(cid, "draft", made):
+            files.save(cid, "signed", {})  # a signature counts only for what was signed
+        if not open_:
+            cases.move(cid, ("preparing",), "ready")
+    if drive.enabled():
+        cases.enqueue(cid, "drive")
+    if sign:
+        say(f"✍️ {title(case)}\n<b>{len(made)} form(s) signed and stamped</b>, dated {forms.today():%d/%m/%Y}. They are in the folder “{drive.PARTS['final']}” "
+            "in a minute. Check them before you upload anything.")
+        return
+    _report_forms(case, sheets, made, papers, failed + forms.not_fillable(case), forms.left_over(read_, list(made)),
+                  [("✍️ Apply signature and stamp", f"c:sign-{version}:{cid}")] if made and not open_ else None)
+    if open_:
+        say(*question_message(case, open_, forms.version(sheets)))
+
+
+def _report_forms(case: dict, sheets: list, made: dict, papers: dict, by_hand: list, left: list, buttons: "list | None") -> None:
+    def part(head: str, names) -> list:
+        return ["", head, *(f"• {html.escape(n[:110])}" for n in names)] if names else []
+
+    money = sorted({f["title"] for s in sheets for f in s["plan"]["forms"] for b in s["plan"]["fills"].values() if b["field"] == "price" and b["page"] in f["pages"]})
+    L = [f"📝 {title(case)}",
+         *(part("<b>Filled in on the buyer's own pages, not signed yet</b>", [n[:-4] for n in made]) or ["This bid has no form that I can fill in."]),
+         *part("📎 <b>Copies added</b>", [n[:-4] for n in papers]),
+         *part("💰 <b>Amounts of money are left empty for you in</b>", money),
+         *part("✋ <b>Fill in by hand, if there is a form in it</b>", by_hand),
+         *part("📌 <b>Still needed, not made by me</b>", left)]
+    if made or papers:
+        L += ["", f"You find them in the Drive folder “{drive.PARTS['submit']}” in a minute."]
+    if buttons:
+        L += ["", "Read them first. Then this button makes signed copies, dated today:"]
+    while len("\n".join(L)) > 4000:
+        del L[-3 if buttons else -1]
+    say("\n".join(L), buttons)
+
+
+HANDLERS = {"collect": collect, "drive": to_drive, "read": read, "oem": find_oems, "mail": mail, "remind": remind, "forms": fill_forms}
 
 
 # ── the loop ────────────────────────────────────────────────────────────────

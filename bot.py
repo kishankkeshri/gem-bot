@@ -25,7 +25,7 @@ import requests
 from dotenv import load_dotenv
 
 from gembot import pdf as pdftools
-from gembot import cases, drive, mailer, oem, state, store
+from gembot import cases, drive, forms, mailer, oem, state, store
 from gembot.cards import case_lines, keyboard, request_card, request_lines, request_tag, tg, tracker_messages
 from gembot.sources import iitism
 
@@ -121,10 +121,21 @@ def case_action(verb: str, case_id: int) -> list[str]:
         return ["🔎 Reading the documents again." if cases.enqueue(case_id, "read") else "Already working on it."]
     if verb == "oem" and case["state"] == "needs_oem":
         return ["🔍 Looking for companies. This takes a few minutes." if cases.enqueue(case_id, "oem") else "Already working on it."]
+    if verb == "forms" and case["state"] in cases.FILLING:
+        return ["📝 Filling in the forms." if cases.enqueue(case_id, "forms") else "Already working on it."]
+    if verb.startswith("sign-") and case["state"] in cases.FILLING:
+        version = verb.split("-", 1)[1]
+        if version != forms.version(forms.sheets(case), forms.answers(case_id)):
+            return ["✋ The forms have changed since that message. Please use the newest one."]
+        if not cases.enqueue(case_id, "forms", sign=version):
+            return ["Still busy with the forms. Please tap again in a minute."]
+        cases.log(case_id, "tap", what="sign", version=version)
+        return ["✍️ Signing and stamping…"]
     if verb == "go" and case["state"] == "blocked" and cases.move(
             case_id, ("blocked",), case["blocker"]["next"], override_at=datetime.now(timezone.utc).isoformat()):
         if case["blocker"]["next"] == "needs_oem" and not cases.requests(case_id):
             cases.enqueue(case_id, "oem")
+        cases.enqueue(case_id, "forms")
         return show_case(case_id, "▶️ Going on despite the blocker")
     if verb == "drop" and cases.move(case_id, (case["state"],), "dropped"):
         return [f"🗑 Case {case_id} dropped. To open it again, tap 🚀 Go ahead on its card or send its GeM link with /case."]
@@ -198,7 +209,8 @@ def request_action(verb: str, rid: int, v: int) -> list:
         oem.remind_later(row, 1)
         return [f"✉️ Noted as sent to {name}. I watch for the answer."]
     if verb == "received" and cases.change_request(rid, ("sent", "replied"), status="received"):
-        cases.move(cid, ("needs_oem",), "preparing")
+        if cases.move(cid, ("needs_oem",), "preparing"):
+            cases.enqueue(cid, "forms")
         return show_case(cid, f"✅ Letter of {name} received")
     if verb == "refused" and cases.change_request(rid, ("sent", "replied"), status="refused"):
         left = any(r["status"] not in cases.GIVEN_UP for r in cases.requests(cid))
@@ -246,6 +258,25 @@ def add_oem(text: str) -> list:
     if not row and old:  # skipped or bounced before: the owner wants it after all
         row = cases.change_request(old["id"], ("skipped", "bounced"), status="draft", draft_version=old["draft_version"] + 1)
     return [_card(row)] if row else ["That address was asked for this bid already."]
+
+
+def answer_questions(case_id: int, version: str, text: str) -> list:
+    """The owner's reply to the questions about the forms."""
+    case = cases.find("id", case_id)
+    if not case or case["state"] not in cases.FILLING:
+        return show_case(case_id, "This case takes no answers now")
+    sheets = forms.sheets(case)
+    if version != forms.version(sheets):
+        return ["✋ The buyer's forms have changed since those questions. Please answer the newest ones."]
+    asked, known = forms.questions(sheets), forms.answers(case_id)
+    said, wrong = forms.parse_answers(text, asked, [q for q in asked if q["key"] not in known])
+    L = [f"⚠️ {html.escape(w)}" for w in wrong]
+    if said:
+        cases.log(case_id, "answers", said=said)
+        L.append(f"✅ {len(said)} answer(s) noted.")
+        if not cases.enqueue(case_id, "forms"):
+            return [("\n".join(L), [("📝 Fill the forms again", f"c:forms:{case_id}")])]
+    return ["\n".join(L) or "I found no answer in that."]
 
 
 def open_case(draft: dict) -> list[str]:
@@ -341,6 +372,10 @@ def on_message(m: dict) -> None:
     edit = re.search(r"\bGB-(\d+) v(\d+)\b", (m.get("reply_to_message") or {}).get("text") or "")
     if edit and text and not text.startswith("/") and cases.enabled():
         CASE_WORKERS.submit(case_task, None, lambda: edit_request(int(edit.group(1)), int(edit.group(2)), m["text"]))
+        return
+    reply = re.search(r"\bQA-(\d+) v(\w+)", (m.get("reply_to_message") or {}).get("text") or "")
+    if reply and text and not text.startswith("/") and cases.enabled():
+        CASE_WORKERS.submit(case_task, None, lambda: answer_questions(int(reply.group(1)), reply.group(2), m["text"]))
         return
     if text.startswith("/watching"):
         bids = [b for b in state.load()["bids"].values() if b.get("status") == "watch"]

@@ -76,7 +76,7 @@ class DeepRead(unittest.TestCase):
             cases.record_file(self.id, kind, name, sha256="0" * 64, path="x", status="read")
         cases.enqueue(self.id, "read")
         store._req("PATCH", "pipeline_jobs", params={"status": "eq.queued"}, body={"run_after": "2020-01-01T00:00:00Z"})
-        worker.run(cases.claim(worker.HANDLERS))
+        worker.run(cases.claim(("read",)))
         return cases.find("id", self.id)
 
     # ── quotes ──
