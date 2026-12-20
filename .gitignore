@@ -10,5 +10,6 @@ data/
 
 # Private: real business facts and internal notes stay local
 config/entities.yaml
+config/firm/
 PLAN.md
 *.private.*
