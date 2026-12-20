@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 from datetime import date, datetime
 
 import yaml
@@ -94,17 +95,23 @@ def _parts(docs: list, missing: list) -> list:
     return parts
 
 
+def _letters(text: str) -> str:
+    """Letters and digits only: these PDFs break words and numbers with stray spaces ('Rs. 1.3 4 Lakhs').
+    A decimal point stays, so 1.34 never passes for 13.4."""
+    return re.sub(r"(?<!\d)\.|\.(?!\d)|[^a-z0-9.]", "", re.sub(r"\s+", "", text.lower()))
+
+
 def check(entry: dict, docs: list) -> dict:
     """Find the quote. -> the entry with 'doc', the right 'page' and 'ok' (False = the owner must look himself)."""
-    n, page, quote = entry.get("file") or 0, entry.get("page") or 0, extract_ai._norm(entry.get("quote") or "")
+    n, page, quote = entry.get("file") or 0, entry.get("page") or 0, _letters(entry.get("quote") or "")
     if not 1 <= n <= len(docs):
         return dict(entry, doc="?", ok=False)
     d = docs[n - 1]
-    pages = [extract_ai._norm(t) for t in d["pages"]]
+    pages = [_letters(t) for t in d["pages"]]
     here = [page] + [i for i in range(1, len(pages) + 1) if i != page]
     for i in here:
-        if 1 <= i <= len(pages) and len(quote) >= 8:
-            if quote in pages[i - 1] or (i < len(pages) and quote in f"{pages[i - 1]} {pages[i]}"):
+        if 1 <= i <= len(pages) and len(quote) >= 8:  # a word or two proves nothing
+            if quote in pages[i - 1] or (i < len(pages) and quote in pages[i - 1] + pages[i]):
                 return dict(entry, doc=d["name"], page=i, ok=True)
     return dict(entry, doc=d["name"], ok=False)
 

@@ -83,12 +83,18 @@ class DeepRead(unittest.TestCase):
     def test_quote_check(self):
         docs = [{"name": "A", "pages": ["The EMD is Rs. 5,000 only.", "Bidder must submit", "the PAN card copy."]}]
         self.assertEqual([(e["page"], e["ok"]) for e in (
-            deep_read.check(cite("EMD is Rs 5000 only"), docs),          # different digits grouping is not the same words
+            deep_read.check(cite("EMD is Rs 50000 only"), docs),
             deep_read.check(cite("emd is rs. 5,000 ONLY"), docs),
             deep_read.check(cite("The EMD is Rs. 5,000", page=3), docs),  # right words, wrong page
             deep_read.check(cite("must submit the PAN card", page=2), docs),  # runs over the page break
             deep_read.check(cite("EMD"), docs), deep_read.check(cite("The EMD is", file=9), docs))],
             [(1, False), (1, True), (1, True), (2, True), (1, False), (1, False)])
+
+    def test_quote_check_forgives_spacing_but_not_numbers(self):
+        docs = [{"name": "A", "pages": ["turno ver should be at least Rs. 1.3 4 Lakhs for a ny bidder"]}]
+        for quote, ok in (("turnover should be at least Rs. 1.34 Lakhs", True), ("at least Rs. 13.4 Lakhs", False),
+                          ("at least Rs. 134 Lakhs", False), ("at least Rs 1.34 Lakhs for any bidder", True)):
+            self.assertEqual(deep_read.check(cite(quote), docs)["ok"], ok, quote)
 
     # ── decisions ──
     def test_clean_bid_goes_on_to_documents(self):
