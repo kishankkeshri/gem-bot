@@ -375,7 +375,7 @@ def _answer(case: dict, row: dict, kind: str, message) -> None:
         return
     cases.change_request(row["id"], ("sent", "replied"), status="replied", replied_at=cases.now(),
                          reply={"from": str(message.get("From"))[:200], "text": text[:5000]})
-    L = [f"📬 {title(case)}", f"Answer from {who}:", "", esc(text[:1800]) + ("…\n(the rest is in Gmail)" if len(text) > 1800 else "")]
+    L = [f"📬 {title(case)}", f"Answer from {who}:", "", (esc(text[:1800]) or "<i>(no text, only what is attached)</i>") + ("…\n(the rest is in Gmail)" if len(text) > 1800 else "")]
     for name, data in mailer.attachments(message):
         L.append(_keep_attachment(case, row, name, data))
     if drive.enabled():
@@ -393,11 +393,12 @@ def _keep_attachment(case: dict, row: dict, name: str, data: bytes) -> str:
         files.keep(case["id"], "oem_letter", full, f)
     saved = [x for x in cases.files(case["id"]) if x["kind"] == "oem_letter" and x["name"].startswith(full)]
     words = deep_read._letters(" ".join(p for x in saved for p in files.load(case["id"], x)["pages"]))
+    part = " (some pages could not be read)" if any(x["status"] == "partly_read" for x in saved) else ""
     if not words:
         return f"📎 {html.escape(name)} – I can't read it, please check it yourself"
     lacks = [what for what, needle in (("the bid number", case["bid_ref"].split(":", 1)[-1]), ("our firm's name", oem.firm()["name"]))
              if deep_read._letters(needle) not in words]
-    return f"📎 {html.escape(name)} – " + (f"⚠️ does not name {' or '.join(lacks)}" if lacks else "names this bid and our firm")
+    return f"📎 {html.escape(name)} – " + (f"⚠️ does not name {' or '.join(lacks)}" if lacks else "names this bid and our firm") + part
 
 
 HANDLERS = {"collect": collect, "drive": to_drive, "read": read, "oem": find_oems, "mail": mail, "remind": remind}
@@ -463,6 +464,8 @@ def main() -> None:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit("another worker is already running")
+    for left in files.CASES.glob("tmp*"):  # of a job that was cut off; only we make them, and we hold the lock
+        shutil.rmtree(left, ignore_errors=True)
     started, inbox_at, told = False, 0.0, ""
     while True:
         job = None

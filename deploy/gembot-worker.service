@@ -18,6 +18,8 @@ RestartSec=30
 # Shares the Pi with Reach: stay small and polite.
 MemoryMax=400M
 Nice=10
+# tesseract would take every core for a scanned letter
+Environment=OMP_THREAD_LIMIT=1
 IOSchedulingClass=idle
 
 NoNewPrivileges=true

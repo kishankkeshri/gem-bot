@@ -318,6 +318,14 @@ class Oem(unittest.TestCase):
         kinds = [d["kind"] for d in worker.deep_read.load_docs(self.id)[0]]
         self.assertNotIn("oem_letter", kinds)
 
+    def test_answer_that_is_only_a_scan(self):
+        r = self.send()
+        with mock.patch.object(worker.pdf, "_ocr", lambda *a: {}):
+            text, _ = self.answer("", to=r["message_id"], files=[("scan.pdf", make_pdf(["", ""])), ("half.pdf", make_pdf(["Dear Sir, we agree to this. " * 5, ""]))])
+        self.assertIn("no text", text)
+        self.assertIn("scan.pdf – I can't read it", text)
+        self.assertIn("(some pages could not be read)", text.split("half.pdf")[1])
+
     def test_kinds_of_mail(self):
         r = self.send()
         mid = r["message_id"]
