@@ -331,19 +331,23 @@ def mail(job: dict) -> None:
 def sent(case: dict, row: dict, to: str, n: int = 0) -> None:
     cases.log(case["id"], "sent", request=row["id"], reminder=n, test=row["test_mode"])
     oem.remind_later(row, n + 1)
+    if n:  # follow-ups go quietly; only an answer is news
+        return
     say(f"{'🔔 Reminder' if n else '📤 Email'} sent to <b>{html.escape(row['oem'][:80])}</b> ({html.escape(to)})\n{title(case)}\n"
         f"I check for an answer every {INBOX_MINUTES} minutes.",
         [("✅ Letter received", f"o:received:{row['id']}:0"), ("❌ They refused", f"o:refused:{row['id']}:0")])
 
 
 def remind(job: dict) -> None:
-    """Offers a reminder; sending it takes a tap."""
+    """A short follow-up, sent without a tap (Kishan's choice of 22 Dec 2026), only while no answer has come."""
     row, case, n = cases.request(job["payload"]["request"]), cases.find("id", job["case_id"]), job["payload"]["n"]
     if row["status"] != "sent" or row["reminders"] != n - 1 or case["state"] != "needs_oem":
         return
-    say(f"⏰ {title(case)}\nNo answer from <b>{html.escape(row['oem'][:80])}</b> for {oem.REMIND_DAYS} days. Send this reminder ({n} of {oem.MAX_REMINDERS})?\n\n"
-        + html.escape(oem.reminder(row, oem.firm()).split("\n\n-----")[0]) + "\n\n<i>Your first email is quoted below it.</i>",
-        [("📤 Send reminder", f"o:remind:{row['id']}:{n}"), ("❌ They refused", f"o:refused:{row['id']}:0")])
+    if wait := oem.minutes_to_working_day():
+        raise Wait("Sunday", wait)
+    if cases.change_request(row["id"], ("sent",), {"reminders": n - 1}, reminders=n, last_reminder_at=cases.now()):
+        cases.log(case["id"], "auto", what="remind", request=row["id"], n=n)
+        cases.enqueue(case["id"], "mail", f"{row['id']}-{n}", request=row["id"], n=n)
 
 
 def check_inbox() -> None:

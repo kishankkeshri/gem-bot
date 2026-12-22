@@ -20,7 +20,7 @@ from bs4 import BeautifulSoup
 from gembot import cases, gemini
 
 MAX_OPEN = 3               # requests per bid at once
-REMIND_DAYS = 2
+FOLLOW_UP_DAYS = 1  # each follow-up goes out by itself a day after the email before it; never on a Sunday
 MAX_REMINDERS = 2
 MAX_PAGES = 5              # opened per company
 MAX_HTML = 3 * 1024 * 1024
@@ -174,15 +174,25 @@ def draft(case: dict, read: dict, us: dict) -> dict:
     return {"subject": f"Authorisation and quotation for government bid {ref}", "body": body}
 
 
-def reminder(row: dict, us: dict) -> str:
-    return "\n".join(["Dear Sir/Madam,", "", f"This is a reminder of our email of {_day(datetime.fromisoformat(row['sent_at']))} below. "
-                      "Could you tell us whether you can support us in this bid?", "", *signature(us), "",
+def reminder(row: dict, us: dict, n: int = 1) -> str:
+    ask = ("A gentle follow-up on our email of {day} below. Could you let us know whether you can support us with the authorisation "
+           "letter and your quotation? A short reply is enough." if n == 1 else
+           "A last follow-up on our email of {day} below. We have to decide on this bid soon, so please let us know either way.")
+    return "\n".join(["Dear Sir/Madam,", "", ask.format(day=_day(datetime.fromisoformat(row["sent_at"]))), "", *signature(us), "",
                       "----- Our earlier email -----", row["body"]])
 
 
 def remind_later(row: dict, n: int) -> None:
     if n <= MAX_REMINDERS:
-        cases.enqueue(row["case_id"], "remind", f"{row['id']}-{n}", after_minutes=REMIND_DAYS * 24 * 60, request=row["id"], n=n)
+        cases.enqueue(row["case_id"], "remind", f"{row['id']}-{n}", after_minutes=FOLLOW_UP_DAYS * 24 * 60, request=row["id"], n=n)
+
+
+def minutes_to_working_day(now: "datetime | None" = None) -> float:
+    """0 on a working day; on a Sunday, the minutes until Monday 10:00."""
+    now = (now or datetime.now(IST)).astimezone(IST)
+    if now.weekday() != 6:
+        return 0
+    return ((now + timedelta(days=1)).replace(hour=10, minute=0, second=0, microsecond=0) - now).total_seconds() / 60
 
 
 def signature(us: dict) -> list:
@@ -191,4 +201,4 @@ def signature(us: dict) -> list:
 
 def subject(row: dict, n: int = 0) -> str:
     """As it is sent. The reference finds a reply that lost its thread."""
-    return f"{'Reminder: ' if n else ''}{row['subject']} [Ref GB-{row['id']}]"
+    return f"{'Follow-up: ' if n else ''}{row['subject']} [Ref GB-{row['id']}]"

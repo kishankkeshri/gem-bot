@@ -5,6 +5,7 @@ import re
 import smtplib
 import tempfile
 import unittest
+from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
@@ -357,30 +358,41 @@ class Oem(unittest.TestCase):
         self.assertIn("🔍 Find others", [t for t, _ in buttons])
 
     # ── reminders ──
-    def test_two_reminders_each_with_a_tap(self):
+    def test_two_follow_ups_go_by_themselves_a_day_apart(self):
+        with mock.patch.object(oem.cases, "enqueue") as later:
+            oem.remind_later({"id": 1, "case_id": 2}, 1)
+        self.assertEqual(later.call_args.kwargs["after_minutes"], 24 * 60)
         r = self.send()
-        for n in (1, 2):
-            self.said.clear()
-            self.work(("remind",))
-            self.assertEqual(len(self.mail.sent), n)  # offered, not sent
-            tap = self.button(self.said[0][1], "reminder")
-            self.tap(tap), self.tap(tap)
-            self.work(("mail",))
-            self.assertEqual(len(self.mail.sent), n + 1)
-            m = self.mail.sent[-1][1]
-            self.assertEqual(m["In-Reply-To"], r["message_id"])
-            self.assertIn("Reminder", m["Subject"])
         self.said.clear()
-        self.work(("remind",))
-        self.assertEqual(self.said, [])
+        with mock.patch.object(oem, "minutes_to_working_day", lambda: 0):
+            self.work(("remind", "mail"))  # skips the waits
+            self.work(("remind", "mail"))
+        self.assertEqual(len(self.mail.sent), 3)  # two at most
+        for n, (_, m) in enumerate(self.mail.sent[1:], 1):
+            self.assertEqual(m["In-Reply-To"], r["message_id"])
+            self.assertIn("Follow-up", m["Subject"])
+            self.assertIn("last follow-up" if n == 2 else "gentle follow-up", m.get_content())
+        self.assertEqual(self.said, [])  # quietly
+        self.assertIn("out of date", self.tap(f"o:remind:{r['id']}:1")[0])  # a button from before does nothing
         self.assertIn("Answer from", self.answer("ok", to=self.mail.sent[-1][1]["Message-ID"])[0])
 
-    def test_no_reminder_after_an_answer(self):
+    def test_no_follow_up_on_a_sunday(self):
+        self.assertEqual(oem.minutes_to_working_day(datetime(2026, 12, 21, 9, 0, tzinfo=oem.IST)), 0)
+        self.assertEqual(oem.minutes_to_working_day(datetime(2026, 12, 27, 14, 30, tzinfo=oem.IST)), 19.5 * 60)
+        self.send()
+        with mock.patch.object(oem, "minutes_to_working_day", lambda: 600):
+            self.work(("remind", "mail"))
+        self.assertEqual(len(self.mail.sent), 1)
+        self.assertEqual(cases.requests(self.id)[0]["reminders"], 0)
+        self.assertIn("Answer from", self.answer("ok", to=self.mail.sent[-1][1]["Message-ID"])[0])
+
+    def test_no_follow_up_after_an_answer(self):
         r = self.send()
         self.answer(to=r["message_id"])
         self.said.clear()
-        self.work(("remind",))
-        self.assertEqual(self.said, [])
+        with mock.patch.object(oem, "minutes_to_working_day", lambda: 0):
+            self.work(("remind", "mail"))
+        self.assertEqual((self.said, len(self.mail.sent)), ([], 1))
 
     def test_continue_anyway_starts_the_search(self):
         cases.move(self.id, ("needs_oem",), "blocked", blocker={"items": [], "next": "needs_oem"})

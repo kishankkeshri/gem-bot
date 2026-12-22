@@ -73,7 +73,7 @@ def send(request_id: int, n: int = 0, again: bool = False) -> str:
     m["Date"], m["Message-ID"] = formatdate(localtime=True), mid
     if n:
         m["In-Reply-To"] = m["References"] = row["message_id"]
-    m.set_content(oem.reminder(row, firm) if n else row["body"])
+    m.set_content(oem.reminder(row, firm, n) if n else row["body"])
     if again and in_sent(mid):
         return to
     if again:
