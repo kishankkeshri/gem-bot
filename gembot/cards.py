@@ -188,7 +188,7 @@ def contacts(b: dict, today: date) -> list[str]:
 
 
 def yn(v) -> str:
-    return {"Yes": "✅ Yes", "No": "❌ No"}.get(v or "", "❔ not stated")
+    return {"Yes": "✅ Yes", "No": "❌ No"}.get(v or "", f"🟡 {v}" if v else "❔ not stated")
 
 
 def card(b: dict, entities: dict, today: date) -> str:
@@ -291,13 +291,13 @@ def start_message(n: int, today: date, failures: list[str]) -> str:
     return "\n".join(L)
 
 
-def header(bids: list[dict], today: date, failures: list[str], closing_days: int, done: bool = False) -> str:
+def header(bids: list[dict], today: date, failures: list[str], closing_days: int, done: bool = False, todo: "list[str]" = ()) -> str:
     bids = [b for b in bids if b["best"]["rating"] != "SKIP"]
     c = {k: sum(1 for b in bids if b["best"]["rating"] == k) for k in ("GREEN", "AMBER", "RED")}
     soon = sum(1 for b in bids if b["days_left"] is not None and b["days_left"] <= closing_days and b["best"]["rating"] != "RED")
     L = [f"<b>{'✅ Done' if done else '📬 New bids'} · {today:%d %b %Y}</b>",
          f"{len(bids)} new · 🟢 {c['GREEN']} · 🟠 {c['AMBER']} · 🔴 {c['RED']}" + (f" · ⏰ {soon} closing soon" if soon else "")]
-    L += [f"⚠️ {html.escape(x[:200])}" for x in failures]
+    L += [f"⚠️ {html.escape(x[:200])}" for x in failures] + [f"📌 {html.escape(x)}" for x in todo]
     if not bids and not failures:
         L.append("Nothing new today.")
     return "\n".join(L)

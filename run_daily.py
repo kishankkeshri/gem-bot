@@ -241,7 +241,7 @@ def main() -> None:
         send_cards(bids, entities, today, failures, closing_days)
     if stream and bids:  # (nothing new was already said in the start message)
         cards.tg(need("TELEGRAM_BOT_TOKEN"), "sendMessage", chat_id=need("TELEGRAM_CHAT_ID"), parse_mode="HTML",
-                 text=cards.header(bids, today, failures, closing_days, done=True))
+                 text=cards.header(bids, today, failures, closing_days, done=True, todo=rules.firm_todo(entities)))
         print("sent to Telegram")
     if args.send:  # a dry run must not mark bids as seen, or the real run would skip them
         seen_path.write_text(json.dumps(sorted(seen), indent=0))
@@ -270,12 +270,13 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
     failed: list[str] = []
     if header and not REFRESH:
         cards.tg(token, "sendMessage", chat_id=chat, parse_mode="HTML",
-                 text=cards.header(bids, today, failures, closing_days))
+                 text=cards.header(bids, today, failures, closing_days, todo=rules.firm_todo(entities)))
     # Every bid gets a card (RED last, already sorted). RED_AS_LIST=1 folds REDs into one summary message.
     red_as_list = os.environ.get("RED_AS_LIST", "0") == "1"
     hide_red = os.environ.get("HIDE_RED", "0") == "1"  # only bids you might be eligible for get a card
-    # IIT ISM (focus) bids always get a card, RED too, so the reason is visible
-    worth = [b for b in bids if b.get("focus") or not ((red_as_list or hide_red) and b["best"]["rating"] == "RED")]
+    # Otherwise IIT ISM (focus) bids always get a card, RED too, so the reason is visible
+    # HIDE_RED: not even an IIT ISM red (owner's choice, 22 Dec 2026): a red bid can't be bid, so it is only counted in the header
+    worth = [b for b in bids if b["best"]["rating"] != "RED" or not hide_red and (b.get("focus") or not red_as_list)]
     for b in worth[:max_cards]:
         key = f"{b['row']['source']}:{b['row']['external_id']}"
         sid = state.short_id(key)

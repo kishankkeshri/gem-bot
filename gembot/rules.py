@@ -79,10 +79,13 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
     if tt == "Limited":
         hard = True
         blockers.append("Limited tender: only vendors the buyer invited can bid")
-    elif tt == "Single" and _v(facts, "allowed_sellers") and \
-            entity["name"].lower() not in str(_v(facts, "allowed_sellers")).lower():
-        hard = True
-        blockers.append(f"Single tender: only {_v(facts, 'allowed_sellers')[:70]} may bid")
+    elif tt == "Single" and _v(facts, "allowed_sellers"):
+        named = str(_v(facts, "allowed_sellers"))
+        if _letters(entity["name"]) in _letters(named):  # "A K ENTERPRISES" may or may not be this firm
+            actions.insert(0, f"Single tender for {named[:70]}: check that this is your firm")
+        else:
+            hard = True
+            blockers.append(f"Single tender: only {named[:70]} may bid")
     elif tt == "Single" or _v(facts, "single_tender"):
         actions.insert(0, "Single-tender enquiry: meant for one OEM / its dealer - worth it only if you hold that OEM's dealer letter")
     read_doc = "doc_format" in facts and any(
@@ -105,8 +108,7 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
     if special:
         actions.append(f"Document asks for: {', '.join(special)}")
     if _v(facts, "experience") and not _v(facts, "experience_signals") and not entity.get("past_govt_orders"):
-        if not ((_v(facts, "mse_relax") == "Yes" and entity.get("mse")) or
-                (_v(facts, "startup_relax") == "Yes" and entity.get("dpiit_startup"))):
+        if relaxed(facts, entity, "experience") != "Complete":
             actions.append(f"Experience asked: {_v(facts, 'experience')[:120]}")
 
     # ── EMD: the owner puts no money in up front (gembot/emd.py) ──────────
@@ -139,25 +141,29 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
         else:
             actions.append("Get an OEM / authorised-dealer letter for the asked make")
     if _v(facts, "spec_in_buyer_doc"):
-        actions.append("Specs are in a separate buyer document - open it on GeM before quoting")
+        reasons.append("Specs are in a separate buyer document - open it on GeM before quoting")
 
     # ── turnover & experience ──────────────────────────────────────────────
-    relax_ok = (_v(facts, "mse_relax") == "Yes" and entity.get("mse")) or \
-               (_v(facts, "startup_relax") == "Yes" and entity.get("dpiit_startup"))
+    relax_exp, relax_turnover = relaxed(facts, entity, "experience"), relaxed(facts, entity, "turnover")
     t_min = inr(_v(facts, "turnover_min")) if _v(facts, "turnover_min") else None
     # A GeM bid states its filters as fields; its boilerplate ("...Turn Over, Past Performance and
     # Project / Past Experience etc.") mentions experience in every bid, so text signals count only elsewhere.
     is_gem = _v(facts, "doc_format") == "GeM bid"
     exp = _v(facts, "experience_years") or _v(facts, "past_performance_pct") or \
         (None if is_gem else _v(facts, "experience_signals"))
-    if t_min or exp:
-        if relax_ok:
-            reasons.append("Turnover/experience relaxed for MSE/startup - upload Udyam")
-        elif t_min and t_min > entity.get("avg_turnover_3y_inr", 0):
+    if (t_min and relax_turnover == "Complete") or (exp and relax_exp == "Complete"):
+        reasons.append("Turnover/experience relaxed for MSE/startup - upload Udyam")
+    if t_min and relax_turnover != "Complete" and t_min > entity.get("avg_turnover_3y_inr", 0):
+        if relax_turnover == "Partial":
+            actions.insert(0, f"Min avg turnover Rs {t_min:,.0f}, only partly relaxed for MSE - check the reduced figure in the bid")
+        else:
             hard = True
             blockers.append(f"Min avg turnover Rs {t_min:,.0f}, no MSE relaxation (yours on file: "
                             f"Rs {entity.get('avg_turnover_3y_inr', 0):,.0f})")
-        elif exp and not entity.get("past_govt_orders"):
+    if exp and relax_exp != "Complete" and not entity.get("past_govt_orders"):
+        if relax_exp == "Partial":
+            actions.insert(0, "Past experience only partly relaxed for MSE - check what is still asked")
+        else:
             need = ", ".join(x for x in (f"{_v(facts, 'experience_years')} yr" if _v(facts, "experience_years") else "",
                                          f"{_v(facts, 'past_performance_pct')}% of qty" if _v(facts, "past_performance_pct") else "") if x)
             if kind == "goods" and _v(facts, "oem_experience_ok"):
@@ -168,13 +174,11 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
                 hard = True
                 blockers.append(f"Experience ({need or 'asked'}) needed, no MSE relaxation, no past orders"
                                 + (" - services: only your own work counts" if kind == "services" else ""))
-    elif _v(facts, "mse_relax") == "Yes":
+    if not (t_min or exp) and _v(facts, "mse_relax") == "Yes":
         reasons.append("MSE relaxation: Yes")
 
     if _v(facts, "iso_required"):
         actions.append("ISO 9001 asked - check if mandatory")
-    if entity["id"] == "A" and not entity.get("gem_profile_complete") and _v(facts, "doc_format") == "GeM bid":
-        actions.append("Finish GeM profile (Beneficial Ownership)")
 
     if _v(facts, "mse_preference") == "Yes" and entity.get("mse") and (kind == "services" or r["code"] == "maker"):
         reasons.append("MSE purchase preference applies")
@@ -184,6 +188,22 @@ def rate(facts: dict, row: dict, entity: dict, today: date, closing_days: int = 
         reasons.insert(0, f"Closes in {(end - today).days} day(s)")
     return {"entity": entity["id"], "rating": rating, "kind": kind, "emd": r,
             "reasons": reasons[:3], "blockers": blockers, "actions": actions}
+
+
+def relaxed(facts: dict, entity: dict, part: str) -> "str | None":
+    """How far this firm is let off the 'experience' or 'turnover' demand: Complete | Partial | None."""
+    levels = [_v(facts, f"{who}_relax_{part}") for who, has in (("mse", "mse"), ("startup", "dpiit_startup")) if entity.get(has)]
+    return "Complete" if "Complete" in levels else "Partial" if "Partial" in levels else None
+
+
+def firm_todo(entities: list[dict]) -> list[str]:
+    """Steps a firm takes once, not per bid: shown in the day's header instead of on every card."""
+    return [f"{e['name']}: finish the GeM profile (Beneficial Ownership) once - GeM bids need it"
+            for e in entities if e["id"] == "A" and not e.get("gem_profile_complete")]
+
+
+def _letters(text: str) -> str:
+    return "".join(c for c in text.lower() if c.isalnum())
 
 
 def best(analyses: list[dict]) -> dict:

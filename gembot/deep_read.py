@@ -192,7 +192,7 @@ def decide(case: dict, docs: list, read_: dict, entity: "dict | None" = None) ->
 
     # The rules read experience from GeM's own fields; buyers often state it only in their ATC.
     past = [r for r in demands if r["topic"] == "experience"]
-    relaxed = any((facts.get(k) or {}).get("value") == "Yes" and entity.get(has) for k, has in (("mse_relax", "mse"), ("startup_relax", "dpiit_startup")))
+    relaxed = rules.relaxed(facts, entity, "experience") == "Complete"
     oem_counts = rated["kind"] == "goods" and facts.get("oem_experience_ok")  # GeM then accepts the OEM's supply record
     if past and not (relaxed or oem_counts or entity.get("past_govt_orders") or any("xperience" in b["reason"] for b in blockers)):
         blockers.append({"reason": f"Past work needed and none on file: {past[0]['text']}", **{k: past[0][k] for k in ("doc", "page", "quote")}})

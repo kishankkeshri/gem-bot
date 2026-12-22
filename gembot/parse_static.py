@@ -136,8 +136,6 @@ def _parse_gem(p: list[str]) -> dict:
         "org": _find(p, r"Organisation Name\s*(.+?)\s*/\s*Office Name"),
         "qty": _find(p, r"Total Quantity\s*([\d,]+)"),
         "item": _find(p, r"Item Category\s*(.+?)(?=\s[\d\s]*/\s*(?:MSE Relaxation|Startup Relaxation|Document required|Minimum Average|Years of Past))"),
-        "mse_relax": _find(p, r"MSE Relaxation for Years Of Experience\s*and\s*Turnover\s*(Yes|No)"),
-        "startup_relax": _find(p, r"Startup Relaxation for Years Of Experience\s*and\s*Turnover\s*(Yes|No)"),
         "docs_required": _find(p, r"Document required from seller\s*(.+?)(?=\s*\*\s*In case|\s*\?|\s*/\s*Do you want)"),
         "turnover_min": _find(p, r"Minimum Average Annual Turnover of the bidder\s*(?:\([^)]*\))?\s*([\d.,]+\s*(?:Lakh|Crore)?)"),
         "oem_turnover_min": _find(p, r"OEM Average Turnover\s*(?:\([^)]*\))?\s*([\d.,]+\s*(?:Lakh|Crore)?)"),
@@ -160,7 +158,7 @@ def _parse_gem(p: list[str]) -> dict:
         f["consignee"] = dict(c, value=m.group(2).strip())
         f["delivery_days"] = dict(c, value=m.group(4))
     # "Make stag Model supreme3star" - values must be real words, not the empty "Make / Model" header
-    rx_mm = r"\bMake\s+([A-Za-z0-9][^/]{0,40}?)\s+Model\s+([A-Za-z0-9][^/]{0,40}?)\s*(?:/|Technical|\(|$)"
+    rx_mm = r"\bMake\s+(?!and\b|or\b)([A-Za-z0-9][^/]{0,40}?)\s+Model\s+([A-Za-z0-9][^/]{0,40}?)\s*(?:/|Technical|\(|$)"
     mm = _find(p, rx_mm, group=0, flags=0)
     if mm:
         m = re.search(rx_mm, mm["value"])
@@ -171,7 +169,7 @@ def _parse_gem(p: list[str]) -> dict:
     if rt:
         f["tender_type"] = rt
         f["restricted_tender"] = rt
-        f["allowed_sellers"] = _find(p, r"List of Seller Organi[sz]ation for participation\s*(.+?)(?=\s+\d+\.\s|\s*/|$)")
+        f["allowed_sellers"] = _find(p, r"List of Seller Organi[sz]ation for participation\s*(.+?)(?=\s+\d+\.\s|\s+/|/\s|$)")
         if f["allowed_sellers"]:
             f["allowed_sellers"]["value"] = f["allowed_sellers"]["value"][:120]
     f["pac"] = _has(p, r"PAC Only|Under PAC")  # the PAC *definition* clause is boilerplate in every bid
@@ -203,7 +201,33 @@ def _parse_gem(p: list[str]) -> dict:
         f["emd_required"] = dict(f["emd"], value="Yes")
     if f.get("docs_required") and re.search(r"OEM Authori[sz]ation", f["docs_required"]["value"], re.I):
         f["oem_auth_required"] = dict(f["docs_required"], value=True)
+    f.update(_relaxations(p))
     return f
+
+
+RELAX = r"{who} Relaxation for (Years Of Experience\s*and\s*Turnover|Years Of Experience|Turnover)\s*(Yes|No)(?:\s*\|\s*(Complete|Partial))?"
+
+
+def _relaxations(p: list[str]) -> dict:
+    """GeM lets MSEs / startups off the experience and turnover demands together or apart, fully or partly.
+    -> {mse_relax_experience: Complete | Partial | No, mse_relax_turnover: ..., mse_relax: a summary for the card} (and startup_)."""
+    out: dict = {}
+    for who in ("MSE", "Startup"):
+        key = who.lower()
+        for page, text in enumerate(p, 1):
+            for m in re.finditer(RELAX.format(who=who), text, re.I):
+                level = "No" if m.group(2).lower() == "no" else (m.group(3) or "Complete").capitalize()
+                quote = "..." + text[max(0, m.start() - 40):m.end() + 40].strip() + "..."
+                for part in ("experience", "turnover"):
+                    if part in m.group(1).lower():
+                        out.setdefault(f"{key}_relax_{part}", {"value": level, "page": page, "quote": quote})
+        exp, turnover = (out.get(f"{key}_relax_{part}") for part in ("experience", "turnover"))
+        if exp or turnover:
+            same = exp and turnover and exp["value"] == turnover["value"]
+            summary = ({"Complete": "Yes", "No": "No"}.get(exp["value"], exp["value"]) if same else
+                       f"experience {exp['value'] if exp else 'not stated'}, turnover {turnover['value'] if turnover else 'not stated'}")
+            out[f"{key}_relax"] = dict(exp or turnover, value=summary)
+    return out
 
 
 def _parse_rfq(p: list[str]) -> dict:
@@ -249,12 +273,16 @@ def make_model_from_title(title: str) -> dict:
 def _common(p: list[str]) -> dict:
     return {
         # GeM installation boilerplate says "minor civil works for the completion of the installation" - not a works tender
-        "works_signals": _has(p, r"bidding capacity|(?<!minor )civil works?\b|construction of|renovation|similar (?:nature of )?works? (?:completed|executed)"),
+        # Not "construction of the conductor" (a cable) or "civil works for installation of the AC": building and road work only
+        "works_signals": _has(p, r"bidding capacity|(?<!minor )civil works? (?:tender|contract)|renovation (?:works?|of (?:the )?(?:buildings?|office|toilets?|halls?|roads?|quarters))|similar (?:nature of )?works? (?:completed|executed)|"
+                                 r"construction of (?:a |the )?(?:new )?(?:\d+\s*nos\.? of )?(?:buildings?|roads?|boundary wall|compound wall|drains?|culverts?|bridges?|sheds?|toilets?|halls?|rooms?)\b"),
         # Not the buyer's name ("Ministry Of Petroleum", "Bharat Petroleum Depot"), a taxi's "Fuel Type Diesel"
         # or the MII boilerplate "Department of Pharmaceuticals": only goods that really need a trade licence
-        "licence_signals": _has(p, r"drug licen[cs]e|wholesale drug|\bmedicines\b|generic medicine|\bchemist\b|\b(?:tablets?|injections?|capsules?|syrup) I\.?P\b|"
-                                   r"supply of (?:diesel|petrol|HSD|fuel|lubricants?|petroleum)|\bHSD\b|petroleum (?:licen[cs]e|products? supply)|"
-                                   r"\bscrap\b|explosive licen[cs]e|\bIRDAI?\b"),
+        "licence_signals": _has(p, r"drug licen[cs]e|wholesale drug|(?:supply|procurement|purchase) of (?:\w+ ){0,3}medicines|(?:classical|allopathic|homoeopathic|ayurvedic|unani) medicines|generic medicine|\bchemist\b|\b(?:tablets?|injections?|capsules?|syrup) I\.?P\b|"
+                                   r"supply of (?:diesel|petrol|HSD|fuel|lubricants?|petroleum)(?! by the (?:contractor|service provider|vendor|bidder))|\bHSD\b|petroleum (?:licen[cs]e|products? supply)|"
+                                   r"(?:sale|disposal|auction|lifting|purchase) of (?:\w+ ){0,2}scrap|scrap (?:sale|disposal|auction)|explosive licen[cs]e|"
+                                   # an insurer's service, not "insurance from an IRDAI approved company" in a supply bid
+                                   r"insurance service|group (?:term |mediclaim |health )?insurance|mediclaim policy|insurance companies regulated by IRDAI?"),
         "electrical_signals": _has(p, r"electrical (?:contractor )?licen[cs]e|feeder panel|(?:erection|installation|construction|commissioning) of [^./]{0,40}sub-?station|\bHT\b panel|\bLT\b panel|cabling work"),
         "food_signals": _has(p, r"\bcanteen\b|catering|mess services|FSSAI"),
         "software_licence": _has(p, r"software licen[cs]e|perpetual licen[cs]e|subscription licen[cs]e|LCA Software|\bsoftware\b.{0,30}licen[cs]e"),
