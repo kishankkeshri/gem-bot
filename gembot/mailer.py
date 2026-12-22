@@ -1,7 +1,8 @@
 """The firm's Gmail: one function that sends, and reading the answers.
 
-`send` refuses anything the owner has not tapped Send for, and unless PIPELINE=live every email goes to our own
-address. An email is never sent twice: when it is unclear whether one went out, Gmail's Sent folder decides.
+`send` sends only what `queue` put on its way (since 22 Dec 2026 the bot does that by itself after a Go ahead), and
+unless PIPELINE=live every email goes to our own address. An email is never sent twice: when it is unclear whether one
+went out, Gmail's Sent folder decides.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import smtplib
 from contextlib import contextmanager
 from datetime import datetime
 from email.message import EmailMessage
-from email.utils import formataddr, formatdate, parseaddr
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 
 from gembot import cases, oem
 from gembot.cases import Wait
@@ -58,13 +59,23 @@ def own_ids(row: dict) -> list:
 
 
 # ── sending ─────────────────────────────────────────────────────────────────
+def queue(row: dict, by: str) -> bool:
+    """Put one draft on its way. False if it is no longer that draft (sent, edited or skipped meanwhile)."""
+    if not cases.change_request(row["id"], ("draft",), {"draft_version": row["draft_version"]}, status="sending", test_mode=not live(),
+                                message_id=make_msgid("gembot", us().split("@")[1])):
+        return False
+    cases.log(row["case_id"], by, what="send", request=row["id"], version=row["draft_version"])
+    cases.enqueue(row["case_id"], "mail", f"{row['id']}", request=row["id"], n=0)
+    return True
+
+
 def send(request_id: int, n: int = 0, again: bool = False) -> str:
     """Send a request (n=0) or its n-th reminder. -> the address it went to.
     `again`: an earlier try was cut off, so look in Sent before anything else."""
     row = cases.request(request_id)
     tapped = row["status"] == "sending" if n == 0 else row["status"] == "sent" and row["reminders"] == n
     if not tapped or not row["message_id"]:
-        raise Refused("no Send tap for this email")
+        raise Refused("this email was not put on its way")
     to = row["email"] if live() and not row["test_mode"] else us()
     mid, firm = own_ids(row)[n], oem.firm()
     m = EmailMessage()

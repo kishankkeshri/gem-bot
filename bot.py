@@ -18,7 +18,6 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from email.utils import make_msgid
 from pathlib import Path
 
 import requests
@@ -226,10 +225,7 @@ def request_action(verb: str, rid: int, v: int) -> list:
         return show_case(cid, "This case is closed")
     if verb in ("send", "remind") and not mailer.enabled():
         return ["🔑 Gmail is not set up yet: AK_GMAIL and AK_GMAIL_APP_PASSWORD are missing in .env. The draft is kept."]
-    if verb == "send" and cases.change_request(rid, ("draft",), {"draft_version": v}, status="sending", test_mode=not mailer.live(),
-                                               message_id=make_msgid("gembot", mailer.us().split("@")[1])):
-        cases.log(cid, "tap", what="send", request=rid, version=v)
-        cases.enqueue(cid, "mail", f"{rid}", request=rid, n=0)
+    if verb == "send" and row["draft_version"] == v and mailer.queue(row, "tap"):
         return [f"📤 Sending to {name}…"]
     if verb == "remind" and cases.change_request(rid, ("sent",), {"reminders": v - 1}, reminders=v, last_reminder_at=now):
         cases.log(cid, "tap", what="remind", request=rid, n=v)

@@ -218,13 +218,17 @@ def find_oems(job: dict) -> None:
                                           **oem.draft(case, read_, oem.firm()))
         if row:
             made += 1
+            if mailer.enabled() and os.environ.get("OEM_AUTO_SEND", "1") != "0":  # owner's choice of 22 Dec 2026: no Send tap
+                mailer.queue(row, "auto")
         elif not found:
             no_address.append({k: c[k][:200] for k in ("name", "website", "why")})
     cases.log(case["id"], "oem_search", made=made, no_address=no_address)  # the card says what came of it
+    if not made:
+        casecard.sync(case["id"], "🔍 No maker with an email address found" + (f" ({len(no_address)} without one, see Details)" if no_address else ""))
 
 
 def mail(job: dict) -> None:
-    """Only a Send tap makes this job. n = 0 for the request, 1 or 2 for a reminder."""
+    """mailer.queue or a follow-up makes this job. n = 0 for the request, 1 or 2 for a reminder."""
     rid, n = job["payload"]["request"], job["payload"]["n"]
     row, case = cases.request(rid), cases.find("id", job["case_id"])
     name = html.escape(row["oem"][:80])
@@ -240,6 +244,8 @@ def mail(job: dict) -> None:
             show_request(case, row)
         elif n:
             say(f"❌ {title(case)}\nThe reminder to {name} did not go out: {html.escape(str(e))}.")
+        if n == 0:
+            emailed(case)
         return
     except mailer.Unsure:
         if n == 0:
@@ -247,10 +253,24 @@ def mail(job: dict) -> None:
         say(f"❓ {title(case)}\nThe line broke while sending to {name}, and the email is not in Gmail's Sent folder. Please look in Gmail. "
             "I will not send it again by myself.",
             [("It was sent", f"o:sent:{rid}:{row['draft_version']}"), ("Make it a draft again", f"o:again:{rid}:{row['draft_version']}")] if n == 0 else None)
+        if n == 0:
+            emailed(case)
         return
     if n == 0 and not cases.change_request(rid, ("sending",), status="sent", sent_at=cases.now()):
         return
     sent(case, row, to, n)
+    if n == 0:
+        emailed(case)
+
+
+def emailed(case: dict) -> None:
+    """Once the last email on its way is out: one line naming everyone written to."""
+    rows = cases.requests(case["id"])
+    if any(r["status"] == "sending" for r in rows):
+        return
+    out = [r for r in rows if r["status"] not in ("draft", "sending", "skipped", "unsure")]
+    if out:
+        casecard.sync(case["id"], f"✉️ <b>Emailed {len(out)} maker(s):</b> " + ", ".join(html.escape(r["oem"][:40]) for r in out))
 
 
 def sent(case: dict, row: dict, to: str, n: int = 0) -> None:

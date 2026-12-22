@@ -97,7 +97,7 @@ class Oem(unittest.TestCase):
             p = mock.patch.object(target, name, new)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.dict(os.environ, AK_GMAIL="us@gmail.com", AK_GMAIL_APP_PASSWORD="abcd efgh", PIPELINE="test")
+        p = mock.patch.dict(os.environ, AK_GMAIL="us@gmail.com", AK_GMAIL_APP_PASSWORD="abcd efgh", PIPELINE="test", OEM_AUTO_SEND="0")
         p.start()
         self.addCleanup(p.stop)
         store._req("PATCH", "pipeline_jobs", params={"status": "in.(queued,running)"}, body={"status": "cancelled"})
@@ -107,6 +107,7 @@ class Oem(unittest.TestCase):
         self.id = self.case["id"]
         cases.log(self.id, "read", **copy.deepcopy(READ))
         cases.move(self.id, ("collecting",), "needs_oem")
+        chat.clear()
 
     # ── helpers ──
     def work(self, kinds=("oem", "mail", "drive")):
@@ -191,6 +192,44 @@ class Oem(unittest.TestCase):
         self.assertIn("No Mail", casecard.details(casecard.look(self.id)))
         self.assertEqual(self.mail.sent, [])
         self.assertIn("draft", bot.show_case(self.id)[0])
+
+    def test_after_go_ahead_the_emails_go_by_themselves_with_one_summary(self):
+        self.found.append({"name": "Loom", "website": "https://loom.in", "contact_page": "", "why": ""})
+        self.web["https://loom.in"] = "info@loom.in"
+        with mock.patch.dict(os.environ, OEM_AUTO_SEND="1"):
+            cases.enqueue(self.id, "oem")
+            self.work()
+        self.assertEqual(sorted(to[0] for to, _ in self.mail.sent), ["us@gmail.com", "us@gmail.com"])  # test mode: to ourselves
+        self.assertEqual([r["status"] for r in cases.requests(self.id)], ["sent", "sent"])
+        self.assertEqual(len(chat.pings), 1)
+        self.assertIn("✉️ <b>Emailed 2 maker(s):</b> Mill &lt;Ltd&gt;, Loom", chat.pings[0])
+        self.assertEqual(self.said, [])
+        self.assertNotIn("Emails (", " ".join(chat.card(self.id)[1]))
+
+    def test_the_summary_still_comes_when_one_email_fails(self):
+        self.found.append({"name": "Loom", "website": "https://loom.in", "contact_page": "", "why": ""})
+        self.web["https://loom.in"] = "info@loom.in"
+        real = self.mail.send_message
+
+        def send(m, sender, to):
+            if "info@loom.in" in m["Subject"]:  # test mode names the real address in the subject
+                raise smtplib.SMTPRecipientsRefused({to[0]: (550, b"no")})
+            real(m, sender, to)
+        self.mail.send_message = send
+        with mock.patch.dict(os.environ, OEM_AUTO_SEND="1"):
+            cases.enqueue(self.id, "oem")
+            self.work()
+        statuses = {r["oem"]: r["status"] for r in cases.requests(self.id)}
+        self.assertEqual(statuses, {"Mill <Ltd>": "sent", "Loom": "draft"})
+        self.assertTrue(any("Emailed 1 maker(s)" in p and "Mill" in p for p in chat.pings), chat.pings)
+
+    def test_no_maker_with_an_address_is_said_once(self):
+        self.found = self.found[1:]
+        with mock.patch.dict(os.environ, OEM_AUTO_SEND="1"):
+            cases.enqueue(self.id, "oem")
+            self.work()
+        self.assertEqual(len(chat.pings), 1)
+        self.assertIn("🔍 No maker with an email address found (1 without one, see Details)", chat.pings[0])
 
     def test_at_most_three_at_once(self):
         self.found = [{"name": f"M{i}", "website": f"https://m{i}.in", "contact_page": "", "why": ""} for i in range(6)]
