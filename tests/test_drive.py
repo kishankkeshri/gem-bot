@@ -79,7 +79,7 @@ class Drive(unittest.TestCase):
         self.api, self.said = FakeDrive(), []
         fake = mock.Mock(wraps=requests, request=self.api.request, RequestException=requests.RequestException, Response=requests.Response)
         for p in (mock.patch.object(files, "CASES", Path(tmp.name) / "cases"), mock.patch.object(drive, "requests", fake),
-                  mock.patch.object(worker, "say", lambda text, buttons=None: self.said.append((text, buttons))),
+                  mock.patch.object(worker, "say", lambda text, buttons=None, reply_to=None: self.said.append((text, buttons))),
                   mock.patch.object(worker, "HANDLERS", {"drive": worker.to_drive}),
                   mock.patch.dict(os.environ, GOOGLE_REFRESH_TOKEN="r", GOOGLE_CLIENT_ID="c", GOOGLE_CLIENT_SECRET="s")):
             p.start()

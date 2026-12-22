@@ -11,10 +11,11 @@ from pathlib import Path
 from unittest import mock
 
 import offline  # noqa: F401 - first
+from offline import chat
 
 import bot
 import worker
-from gembot import cases, files, mailer, oem, store
+from gembot import casecard, cases, files, mailer, oem, store
 from test_worker import make_pdf
 
 US = {"id": "A", "name": "Test Firm", "mse": True, "signatory": "A Person", "signatory_title": "Proprietor"}
@@ -92,7 +93,7 @@ class Oem(unittest.TestCase):
                 (files, "CASES", Path(tmp.name) / "cases"), (mailer.smtplib, "SMTP_SSL", self.mail.SMTP_SSL),
                 (mailer.imaplib, "IMAP4_SSL", self.mail.SMTP_SSL), (oem.gemini, "ask", self.ask), (oem, "firm", lambda: US),
                 (oem, "page", lambda url: (url, self.web[url]) if url in self.web else None),
-                (worker, "say", lambda text, buttons=None: self.said.append((text, buttons)))):
+                (worker, "say", lambda text, buttons=None, reply_to=None: self.said.append((text, buttons)))):
             p = mock.patch.object(target, name, new)
             p.start()
             self.addCleanup(p.stop)
@@ -164,7 +165,7 @@ class Oem(unittest.TestCase):
         self.web = {"https://labindia-analytical.com": page}
         self.found = [{"name": "Lab", "website": "https://labindia-analytical.com", "contact_page": "", "why": ""}]
         self.assertEqual(self.draft()["email"], "sales.mfd@labindia.com")
-        self.assertNotIn("free mail", self.said[0][0])
+        self.assertNotIn("free mail", bot.case_action("emails", self.id)[0][0])
         row = dict(cases.requests(self.id)[0], email="dealer1380@gmail.com")
         self.assertIn("free mail", bot._card(row)[0])
 
@@ -180,11 +181,14 @@ class Oem(unittest.TestCase):
     def test_drafts_are_shown_and_nothing_is_sent(self):
         r = self.draft()
         self.assertEqual((r["status"], r["email"]), ("draft", "sales@mill.co.in"))
-        text, buttons = self.said[0]
+        self.assertEqual(self.said, [])  # the card says there are drafts; the email itself comes on a tap
+        self.assertIn("✉️ Emails (1)", chat.card(self.id)[1])
+        self.assertIn("send 1 email(s)", chat.pings[-1])
+        text, buttons = bot.case_action("emails", self.id)[0]
         for part in ("sales@mill.co.in", "TEST MODE", "us@gmail.com", "Mill &lt;Ltd&gt;", "contact-us", "GSM 160", "A Person", "BIS licence", f"[Ref GB-{r['id']}]"):
             self.assertIn(part, text)
         self.assertEqual([t for t, _ in buttons], ["📤 Send", "✏️ Edit", "⏭ Skip"])
-        self.assertIn("No Mail", self.said[1][0])
+        self.assertIn("No Mail", casecard.details(casecard.look(self.id)))
         self.assertEqual(self.mail.sent, [])
         self.assertIn("draft", bot.show_case(self.id)[0])
 
@@ -242,7 +246,7 @@ class Oem(unittest.TestCase):
         r = self.draft()
         (how, kind), = self.tap(f"o:edit:{r['id']}:1")
         self.assertEqual(kind, "reply")
-        with mock.patch.object(bot.CASE_WORKERS, "submit", lambda f, reply, work: self.said.append(work())):
+        with mock.patch.object(bot.CASE_WORKERS, "submit", lambda f, reply, work, *card: self.said.append(work())):
             bot.on_message({"text": "Subject: New words", "reply_to_message": {"text": re.sub("<.*?>", "", how)}})
         got = cases.request(r["id"])
         self.assertEqual((got["subject"], got["body"], got["draft_version"]), ("New words", r["body"], 2))

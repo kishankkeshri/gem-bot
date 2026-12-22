@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import offline  # noqa: F401 - first
+from offline import chat
 import pdfplumber
 from PIL import Image
 from pypdf import PdfReader
@@ -17,7 +18,7 @@ from reportlab.pdfgen.canvas import Canvas
 
 import bot
 import worker
-from gembot import cases, deep_read, files, forms, oem, store
+from gembot import casecard, cases, deep_read, files, forms, oem, store
 
 US = {"id": "A", "name": "Test Firm", "signatory": "A Person", "signatory_title": "Proprietor"}
 DETAILS = {"pan": "ABCDE1234F", "gstin": "20ABCDE1234F1Z5", "udyam": "UDYAM-JH-00-1", "phone": "9000000001", "email": "us@firm.in", "bank_holder": "Test Firm",
@@ -82,13 +83,14 @@ class Forms(unittest.TestCase):
             Image.new("RGBA", (400, 60), (40, 20, 90, 255)).save(firm / name)
         (firm / "pan.pdf").write_bytes(buyers_form())
         for target, name, new in ((files, "CASES", self.dir / "cases"), (forms, "FIRM", firm), (forms, "details", lambda: DETAILS), (oem, "firm", lambda: US),
-                                  (forms.gemini, "ask", self.gemini), (worker, "say", lambda text, buttons=None: self.said.append((text, buttons)))):
+                                  (forms.gemini, "ask", self.gemini), (worker, "say", lambda text, buttons=None, reply_to=None: self.said.append((text, buttons)))):
             p = mock.patch.object(target, name, new)
             p.start()
             self.addCleanup(p.stop)
         store._req("PATCH", "pipeline_jobs", params={"status": "in.(queued,running)"}, body={"status": "cancelled"})
         Forms.ref += 1
         self.ref = f"GEM/2026/B/{Forms.ref}"
+        chat.clear()
         self.id = cases.go_ahead({"bid_ref": self.ref, "title": "Lab tester", "org": "IIT", "end_at": "2027-06-30T12:00:00+05:30"})[0]["id"]
         cases.log(self.id, "read", **copy.deepcopy(READ))
         cases.move(self.id, ("collecting",), "preparing")
@@ -130,17 +132,26 @@ class Forms(unittest.TestCase):
     def made(self, kind):
         return {f["name"]: (files.CASES / str(self.id) / f["path"]).read_bytes() for f in sorted(cases.files(self.id), key=lambda f: f["name"]) if f["kind"] == kind}
 
+    def questions(self):
+        return bot.case_action("questions", self.id)[0][0]
+
+    def details(self):
+        return casecard.details(casecard.look(self.id))
+
+    def sign_verb(self):
+        """The sign button on the case's card, if there is one."""
+        return next((t.split(":")[1] for t in chat.taps(self.id) if t.startswith("c:sign-")), None)
+
     def answer(self, text):
-        tag = re.search(r"QA-(\d+) v(\w+)", self.said[-1][0])
+        tag = re.search(r"QA-(\d+) v(\w+)", self.questions())
         out = bot.answer_questions(int(tag.group(1)), tag.group(2), text)
         self.said.clear()
         self.run_jobs()
         return out
 
     def sign(self):
-        """Tap the button of the latest report."""
-        _, verb, case_id = next(b for _, b in reversed(self.said) if b)[0][1].split(":")
-        out = bot.case_action(verb, int(case_id))
+        """Tap the sign button on the card."""
+        out = bot.case_action(self.sign_verb(), self.id)
         self.said.clear()
         self.run_jobs()
         return out
@@ -209,22 +220,22 @@ class Forms(unittest.TestCase):
         with mock.patch.object(forms, "draw", side_effect=ValueError("a turned page can't be filled")):
             self.work()
         self.assertEqual(self.made("draft"), {})
-        self.assertIn("by hand", self.said[0][0])
-        self.assertIsNone(self.said[0][1])
+        self.assertIn("by hand", self.details())
+        self.assertIsNone(self.sign_verb())
 
     # ── questions ──
     def test_money_is_never_asked_nor_filled(self):
         self.work()
-        self.assertNotIn("Which amount", self.said[1][0])
-        self.assertIn("Amounts of money are left empty", self.said[0][0])
+        self.assertNotIn("Which amount", self.questions())
+        self.assertIn("Amounts of money left empty", self.details())
         price = [n for n, f in forms.sheets(cases.find("id", self.id))[0]["plan"]["fills"].items() if f["field"] == "price"]
         self.assertEqual(len(price), 1)
 
     def test_answers_fill_the_blank_and_strike_out_the_rest(self):
         self.work()
-        self.assertIsNone(self.said[0][1])  # no signing while something is open
-        self.assertNotIn("Invented", self.said[1][0])
-        self.assertIn("a) Class-I supplier", self.said[1][0])
+        self.assertIsNone(self.sign_verb())  # no signing while something is open
+        self.assertNotIn("Invented", self.questions())
+        self.assertIn("a) Class-I supplier", self.questions())
         self.assertIn("1: answer with the letter", self.answer("1: z")[0])
         self.assertEqual(cases.find("id", self.id)["state"], "preparing")
         self.work()
@@ -250,11 +261,11 @@ class Forms(unittest.TestCase):
     def test_a_dash_leaves_the_blank_empty_and_counts_as_answered(self):
         self.work()
         self.answer("1: a\n2: -")
-        self.assertIn("sign-", self.said[0][1][0][1])
+        self.assertIn("sign-", self.sign_verb())
 
     def test_answers_to_old_questions_are_refused(self):
         self.work()
-        tag = re.search(r"QA-(\d+) v(\w+)", self.said[1][0])
+        tag = re.search(r"QA-(\d+) v(\w+)", self.questions())
         self.keep("atc", "Terms", buyers_form().replace(b"%PDF-1.4", b"%PDF-1.5").replace(b"%PDF-1.3", b"%PDF-1.5"))
         with mock.patch.object(forms, "version", lambda *a: "other"):
             self.assertIn("have changed", bot.answer_questions(self.id, tag.group(2), "2: 5")[0])
@@ -271,12 +282,12 @@ class Forms(unittest.TestCase):
         first, second = self.made("signed").values()
         self.assertIn("24/12/2026", text_of(first))
         self.assertEqual(pictures(first), 2)
-        self.assertIn("24/12/2026", self.said[0][0])
+        self.assertIn("24/12/2026", chat.pings[-1])
 
     def test_an_old_sign_button_does_nothing(self):
         self.work()
         self.answer("1: b\n2: 60")
-        old = self.said[0][1][0][1].split(":")[1]
+        old = self.sign_verb()
         cases.log(self.id, "answers", said={forms.questions(forms.sheets(cases.find("id", self.id)))[1]["key"]: "70"})
         self.assertIn("have changed", bot.case_action(old, self.id)[0])
         cases.enqueue(self.id, "forms", sign=old.split("-")[1])  # tapped before, worked on after the change
@@ -299,7 +310,7 @@ class Forms(unittest.TestCase):
     def test_a_closed_case_signs_nothing(self):
         self.work()
         self.answer("1: b\n2: 60")
-        button = self.said[0][1][0][1].split(":")[1]
+        button = self.sign_verb()
         cases.move(self.id, ("ready",), "dropped")
         bot.case_action(button, self.id)
         self.run_jobs()
@@ -308,7 +319,7 @@ class Forms(unittest.TestCase):
     # ── around it ──
     def test_the_report_lists_papers_and_what_is_left(self):
         self.work()
-        text = self.said[0][0]
+        text = self.details()
         self.assertEqual(list(self.made("paper")), ["PAN card.pdf"])
         self.assertIn("OEM catalogue (from the manufacturer)", text)
         self.assertIn("Escalation matrix (from you)", text)
@@ -319,14 +330,13 @@ class Forms(unittest.TestCase):
         docs, missing = deep_read.load_docs(self.id)
         self.assertEqual(([d["kind"] for d in docs], missing), (["atc"], []))
         self.assertEqual(len(forms.sheets(cases.find("id", self.id), ask=True)), 1)
-        worker._report_files(cases.find("id", self.id), None, False)
-        self.assertNotIn("PAN card", self.said[-1][0])
+        self.assertNotIn("PAN card", self.details().split("<b>The bid's files</b>")[1].split("\n\n")[0])
 
     def test_word_files_are_left_to_the_owner(self):
         with mock.patch.object(files, "sniff", lambda p: "docx"), mock.patch.object(files, "read", lambda p: {"pages": ["Annexure"], "scanned": [], "unread": []}):
             self.keep("atc", "Annexures", b"x")
         self.work()
-        self.assertIn("Annexures: a Word file", self.said[0][0])
+        self.assertIn("Annexures: a Word file", self.details())
 
 
 if __name__ == "__main__":

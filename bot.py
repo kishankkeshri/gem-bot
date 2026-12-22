@@ -25,8 +25,8 @@ import requests
 from dotenv import load_dotenv
 
 from gembot import pdf as pdftools
-from gembot import cases, drive, forms, mailer, oem, state, store
-from gembot.cards import case_lines, keyboard, request_card, request_lines, request_tag, tg, tracker_messages
+from gembot import casecard, cases, deep_read, drive, forms, mailer, oem, state, store
+from gembot.cards import case_lines, keyboard, question_message, request_card, request_lines, request_tag, tg, tracker_messages
 from gembot.sources import iitism
 
 ROOT = Path(__file__).resolve().parent
@@ -105,14 +105,33 @@ def on_case_button(q: dict, verb: str, case_id: str) -> None:
         _ack(q, "The bid pipeline is switched off")
         return
     _ack(q, "On it…")
-    CASE_WORKERS.submit(case_task, q.get("message", {}).get("message_id"), lambda: case_action(verb, int(case_id)))
+    CASE_WORKERS.submit(case_task, q.get("message", {}).get("message_id"), lambda: case_action(verb, int(case_id)), int(case_id))
 
 
 def case_action(verb: str, case_id: int) -> list[str]:
     """What a button on a case message does. The message may be old, so the case's state decides, not the button."""
     case = cases.find("id", case_id)
+    if case and verb == "show":  # the card again, at the bottom of the chat
+        casecard.sync(case_id, new=True)
+        return []
+    if case and verb == "details":
+        return details(case)
     if not case or case["state"] in cases.CLOSED:
         return show_case(case_id, "This case is closed" if case else "")
+    if verb == "emails":
+        rows = cases.requests(case_id)
+        return [_card(r) for r in rows if r["status"] == "draft"] + [
+            (f"❓ Did the email to <b>{html.escape(r['oem'][:80])}</b> go out? Please look in Gmail's Sent folder.",
+             [("It was sent", f"o:sent:{r['id']}:{r['draft_version']}"), ("Make it a draft again", f"o:again:{r['id']}:{r['draft_version']}")])
+            for r in rows if r["status"] == "unsure"] or ["No email is waiting for you."]
+    if verb == "answers":
+        return [(f"📬 Answer from <b>{html.escape(r['oem'][:80])}</b>:\n\n" + html.escape((r["reply"] or {}).get("text", "")[:1800] or "(only what is attached)"),
+                 [("✅ Letter received", f"o:received:{r['id']}:0"), ("❌ They refused", f"o:refused:{r['id']}:0")])
+                for r in cases.requests(case_id) if r["status"] == "replied"] or ["No answer is waiting for you."]
+    if verb == "questions" and case["state"] in cases.FILLING:
+        sheets, said = forms.sheets(case), forms.answers(case_id)
+        open_ = [q for q in forms.questions(sheets) if q["key"] not in said]
+        return [question_message(case, open_, forms.version(sheets))] if open_ else ["No question is open."]
     if verb == "collect":
         return ["🔄 Fetching the bid's files again." if cases.enqueue(case_id, "collect") else "Already working on it."]
     if verb == "drive":
@@ -142,8 +161,19 @@ def case_action(verb: str, case_id: int) -> list[str]:
     return show_case(case_id, "That button is out of date")
 
 
-def case_task(reply_to, work) -> None:
-    """Run one case request and answer with its messages - or with what went wrong, never in silence."""
+def details(case: dict) -> list:
+    """The full list of requirements as a file, the rest as a message."""
+    look = casecard.look(case["id"])
+    if look["read"]:
+        name = f"{case['bid_ref'].replace('/', '_').replace(':', '_')}_requirements.txt"
+        tg(TOKEN, "sendDocument", chat_id=CHAT, caption="Every requirement with its quote and page",
+           files={"document": (name, deep_read.as_text(case, look["read"]).encode(), "text/plain")})
+    return [casecard.details(look)]
+
+
+def case_task(reply_to, work, case_id=None) -> None:
+    """Run one case request and answer with its messages - or with what went wrong, never in silence.
+    case_id (or a function giving it): the case whose card is brought in line afterwards."""
     try:
         texts = work()
     except cases.NotABid as e:
@@ -159,6 +189,11 @@ def case_task(reply_to, work) -> None:
                **({"reply_to_message_id": reply_to, "allow_sending_without_reply": "true"} if reply_to else {}))
         except Exception as e:  # noqa: BLE001
             print(f"  case answer not sent: {e.__class__.__name__}", flush=True)
+    try:
+        if case_id is not None:
+            casecard.sync(case_id() if callable(case_id) else case_id)
+    except Exception as e:  # noqa: BLE001 - the worker's next round puts the card right
+        print(f"  card not updated: {e.__class__.__name__}", flush=True)
 
 
 # ── emails to OEMs ──────────────────────────────────────────────────────────
@@ -174,7 +209,8 @@ def on_request_button(q: dict, verb: str, request_id: str, version: str) -> None
         _ack(q, "The bid pipeline is switched off")
         return
     _ack(q, "On it…")
-    CASE_WORKERS.submit(case_task, q.get("message", {}).get("message_id"), lambda: request_action(verb, int(request_id), int(version)))
+    CASE_WORKERS.submit(case_task, q.get("message", {}).get("message_id"), lambda: request_action(verb, int(request_id), int(version)),
+                        lambda: cases.request(int(request_id))["case_id"])
 
 
 def _card(row: dict) -> tuple:
@@ -301,8 +337,9 @@ def answer_case(text: str) -> list[str]:
     if not query:
         return ["Send /case with a case number, a GeM bid number, or a GeM document link."]
     case = cases.find(*query)
-    if case:
-        return show_case(case["id"])
+    if case:  # its card, at the bottom of the chat
+        casecard.sync(case["id"], new=True)
+        return []
     if query[0] == "gem_id":  # a bid without a card: the link itself is the go-ahead
         return open_case(cases.from_gem_link(int(query[1])))
     return [f"No case for {html.escape(query[1])}. To open one without a card, send /case with its GeM document link."]
@@ -371,11 +408,12 @@ def on_message(m: dict) -> None:
     text = (m.get("text") or "").strip().lower()
     edit = re.search(r"\bGB-(\d+) v(\d+)\b", (m.get("reply_to_message") or {}).get("text") or "")
     if edit and text and not text.startswith("/") and cases.enabled():
-        CASE_WORKERS.submit(case_task, None, lambda: edit_request(int(edit.group(1)), int(edit.group(2)), m["text"]))
+        CASE_WORKERS.submit(case_task, None, lambda: edit_request(int(edit.group(1)), int(edit.group(2)), m["text"]),
+                            lambda: cases.request(int(edit.group(1)))["case_id"])
         return
     reply = re.search(r"\bQA-(\d+) v(\w+)", (m.get("reply_to_message") or {}).get("text") or "")
     if reply and text and not text.startswith("/") and cases.enabled():
-        CASE_WORKERS.submit(case_task, None, lambda: answer_questions(int(reply.group(1)), reply.group(2), m["text"]))
+        CASE_WORKERS.submit(case_task, None, lambda: answer_questions(int(reply.group(1)), reply.group(2), m["text"]), int(reply.group(1)))
         return
     if text.startswith("/watching"):
         bids = [b for b in state.load()["bids"].values() if b.get("status") == "watch"]
@@ -392,7 +430,8 @@ def on_message(m: dict) -> None:
     elif text.startswith(("/help", "/start")):
         tg(TOKEN, "sendMessage", chat_id=CHAT,
            text="Daily bid cards arrive each morning.\nButtons: ⭐ Watch · ⏭ Skip · 📄 PDF\n/watching – your watch list"
-                + ("\n🚀 Go ahead appears on a bid once you Watch it\n/tracker – open cases\n"
+                + ("\n🚀 Go ahead appears on a bid once you Watch it. Each case then has one card that keeps itself up to date, "
+                   "and a to-do list comes every morning.\n/tracker – open cases\n"
                    "/case – one case, by its number, GeM bid number or GeM document link\n"
                    "/oem – ask one more company for a bid" if cases.enabled() else ""))
 

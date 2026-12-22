@@ -10,6 +10,7 @@ from unittest import mock
 
 import offline  # noqa: F401 - first: points everything at the throwaway services
 import bot  # noqa: E402
+from offline import chat  # noqa: E402
 from gembot import cards, cases, store  # noqa: E402
 
 GEM_TEXT = ("Bid Details /Bid End Date/Time 30-12-2026 12:00:00 /Organisation Name Test Institute /Office Name X "
@@ -114,6 +115,7 @@ class FromCard(unittest.TestCase):
 class Chat(unittest.TestCase):
     def setUp(self):
         self.sent, self.acks = [], []
+        chat.clear()
         for target, new in ((bot, {"tg": lambda t, method, **kw: self.sent.append(dict(kw, method=method)) or {},
                                    "_ack": lambda q, text: self.acks.append(text)}),):
             for name, fn in new.items():
@@ -154,10 +156,11 @@ class Chat(unittest.TestCase):
                      "/case https://bidplus.gem.gov.in/showbidDocument/300", "/case", "/case 999999", "/case GEM/2026/B/999"):
             bot.on_message({"text": text})
         out = self.settle()
-        self.assertTrue(all("GEM/2026/B/300" in t for t in out[:5]), out[:5])
-        self.assertIn("Send /case with", out[5])
-        self.assertIn("No case for 999999", out[6])
-        self.assertIn("No case for GEM/2026/B/999", out[7])
+        self.assertIn("GEM/2026/B/300", out[0])  # the tracker; each /case brings the card in again
+        self.assertEqual(sum(m.get("reply_to_message_id") is None and "GEM/2026/B/300" in m["text"] for m in chat.messages.values()), 4)
+        self.assertIn("Send /case with", out[1])
+        self.assertIn("No case for 999999", out[2])
+        self.assertIn("No case for GEM/2026/B/999", out[3])
 
     def test_supabase_down_is_said_and_nothing_is_lost(self):
         with mock.patch.object(store, "_req", side_effect=store.requests.ConnectionError("secret-url")):

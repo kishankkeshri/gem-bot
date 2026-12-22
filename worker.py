@@ -25,28 +25,27 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 
-from gembot import cases, deep_read, drive, files, forms, gem_files, gemini, mailer, oem, pdf, state  # noqa: E402
-from gembot.cards import question_message, request_card, tg  # noqa: E402
+from gembot import casecard, cases, deep_read, drive, files, forms, gem_files, gemini, mailer, oem, pdf, state  # noqa: E402
+from gembot.cards import request_card, tg  # noqa: E402
 from gembot.cases import Wait  # noqa: E402
 from gembot.sources import gem, iitism  # noqa: E402
 
 IST = timezone(timedelta(hours=5, minutes=30))
 POLL_SECONDS = 20
 RECHECK_HOUR = 10  # after the 07:30 run
+MORNING_HOUR = 9   # the day's to-do list
+CARD_MINUTES = 2   # how often the case cards are brought in line with taps made in the chat
 INBOX_MINUTES = 10
 GRACE = timedelta(hours=3)  # GeM posts an automatic extension up to an hour after the bid closed
 NEEDS_REREAD = ("collecting", "reading", "blocked", "needs_oem", "preparing", "ready")
 
 
-def say(text: str, buttons: "list | None" = None) -> None:
+def say(text: str, buttons: "list | None" = None, reply_to: "int | None" = None) -> None:
     extra = {"reply_markup": json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in buttons]]})} if buttons else {}
+    if reply_to:  # under the case's card
+        extra.update(reply_to_message_id=reply_to, allow_sending_without_reply="true")
     tg(os.environ["TELEGRAM_BOT_TOKEN"], "sendMessage", chat_id=os.environ["TELEGRAM_CHAT_ID"], text=text[:4090],
        parse_mode="HTML", disable_web_page_preview="true", **extra)
-
-
-def send_file(name: str, text: str, caption: str) -> None:
-    tg(os.environ["TELEGRAM_BOT_TOKEN"], "sendDocument", chat_id=os.environ["TELEGRAM_CHAT_ID"], caption=caption[:1000],
-       files={"document": (name, text.encode(), "text/plain")})
 
 
 def title(case: dict) -> str:
@@ -104,8 +103,7 @@ def collect(job: dict) -> None:
             cases.log(cid, "end_date", was=case["end_at"], now=end)
         if end and datetime.fromisoformat(end) + GRACE < datetime.now(timezone.utc):
             if cases.move(cid, (case["state"],), "expired"):
-                say(f"⌛ {title(case)}\nThis bid closed on <b>{when(end)}</b>"
-                    + (", extensions included." if case["gem_id"] else ".") + " The case is closed.")
+                casecard.sync(cid, f"⌛ the bid closed on <b>{when(end)}</b>" + (", extensions included" if case["gem_id"] else "") + ". The case is closed.")
             return
 
         current, linked = cases.files(cid), {url for _, _, url in found}
@@ -139,8 +137,10 @@ def collect(job: dict) -> None:
     reread = case["state"] == "collecting" or changed
     if reread and cases.move(cid, NEEDS_REREAD, "reading"):
         cases.enqueue(cid, "read")
-    if not note.get("quiet") or changed or moved:
-        _report_files(case, end if moved and case["end_at"] else None, changed and case["state"] != "collecting")
+    news = [f"📅 the end date is now <b>{when(end)}</b>" if moved and case["end_at"] else "",
+            "🔁 the bid's documents changed, so I am reading them again" if changed and case["state"] != "collecting" else ""]
+    if any(news):
+        casecard.sync(cid, " · ".join(filter(None, news)))
 
 
 def _main_document(case: dict, source: gem_files.Gem, dest: Path) -> "Path | None":
@@ -166,30 +166,6 @@ def _keep_text(cid: int, kind: str, name: str, text: str, tmp: Path) -> bool:
     return files.keep(cid, kind, name, f)
 
 
-def _report_files(case: dict, new_end: "str | None", changed: bool) -> None:
-    rows = [f for f in cases.files(case["id"]) if f["kind"] not in files.OURS]
-    icon = {"read": "✅", "partly_read": "🟠", "unsupported": "✋", "failed": "❌", "pending": "❌"}
-    L = [f"📂 {title(case)}"]
-    if new_end:
-        L.append(f"📅 <b>End date is now {when(new_end)}</b>")
-    if changed:
-        L.append("🔁 <b>The bid's documents changed</b> – reading them again")
-    for f in rows:
-        note = f["error"] or ("some pages are unreadable scans" if f["status"] == "partly_read" else "")
-        name = html.escape(f["name"][:70])
-        if note and f["source_url"]:
-            name = f'<a href="{html.escape(f["source_url"])}">{name}</a>'
-        L.append(f"{icon[f['status']]} {name}" + (f" – {html.escape(note)}" if note else ""))
-    if not rows:
-        L.append("No document has been published for this tender yet.")
-    if case["bid_ref"].startswith("GEM/") and not case["gem_id"]:
-        L.append("⚠️ I don't have GeM's link for this bid, so extensions can't be checked. Open it on GeM and send me "
-                 "/case with the document link.")
-    while len("\n".join(L)) > 4000:
-        L[-1:] = []
-    say("\n".join(L), [("🔄 Retry missing files", f"c:collect:{case['id']}")] if any(f["status"] == "failed" for f in rows) else None)
-
-
 # ── read: what the bid demands, and whether we can go on ────────────────────
 def read(job: dict) -> None:
     case = cases.find("id", job["case_id"])
@@ -205,50 +181,10 @@ def read(job: dict) -> None:
         r["next"] = "preparing"  # the letter is here
     to = "blocked" if blocked else r["next"]
     if cases.move(case["id"], ("reading",), to, **({"blocker": {"items": r["blockers"], "next": r["next"]}, "override_at": None} if blocked else {})):
-        _report_read(case, r, blocked)
         if to == "needs_oem" and not asked:
             cases.enqueue(case["id"], "oem")
         if to != "blocked":
             cases.enqueue(case["id"], "forms")
-
-
-def _report_read(case: dict, r: dict, blocked: bool) -> None:
-    esc = html.escape
-
-    def names(entries: list, key: str, limit: int) -> list:
-        return [f"• {esc(e[key][:120])}" for e in entries[:limit]] + ([f"…and {len(entries) - limit} more in the file"] if len(entries) > limit else [])
-
-    L = [f"🔎 {title(case)}", f"<i>{esc(r['summary'][:400])}</i>", ""]
-    if blocked:
-        L.append("⛔ <b>Blocked as things stand</b>")
-        for b in r["blockers"][:5]:
-            L.append(f"• {esc(b['reason'][:200])}")
-            if b["quote"]:
-                L.append(f"   “{esc(b['quote'][:160])}” – {esc(b['doc'][:40])}, p.{b['page']}")
-    elif r["next"] == "needs_oem":
-        L.append(f"🏭 <b>Needs an OEM letter</b>: {esc(r['oem'][:250])}")
-    else:
-        L.append("✅ <b>No blocker found</b> – documents can be prepared")
-    if r["blockers"] and not blocked:
-        L.append("↪️ Going on although blocked, as you decided")
-    firm = [e for e in r["requirements"] if e["mandatory"] and e["topic"] in ("eligibility", "licence", "location")]
-    if firm:
-        L += ["", "🧾 <b>Only you can tell if the firm meets these</b>", *names(firm, "text", 6)]
-    if r["submit"]:
-        L += ["", f"📎 <b>To submit ({len(r['submit'])})</b>", *names(r["submit"], "name", 12)]
-    if r["conflicts"]:
-        L += ["", "⚠️ <b>The documents contradict each other</b>", *names(r["conflicts"], "text", 4)]
-    unsure = [e for k in ("requirements", "submit", "facts") for e in r[k] if not e["ok"]]
-    if unsure:
-        L += ["", f"👀 {len(unsure)} point(s) I could not confirm word for word – marked CHECK YOURSELF in the file"]
-    if r["missing"]:
-        L += ["", "❌ <b>Not read, so this may be incomplete</b>", *(f"• {esc(m[:90])}" for m in r["missing"][:5])]
-    while len("\n".join(L)) > 4000:
-        del L[-1]
-    buttons = [("▶️ Continue anyway", f"c:go:{case['id']}"), ("🗑 Drop", f"c:drop:{case['id']}")] if blocked else [("🗑 Drop", f"c:drop:{case['id']}")]
-    say("\n".join(L), buttons)
-    send_file(f"{case['bid_ref'].replace('/', '_').replace(':', '_')}_requirements.txt", deep_read.as_text(case, r),
-              "Every requirement with its quote and page")
 
 
 # ── drive: the bid's files where the owner can open them ────────────────────
@@ -269,14 +205,9 @@ def find_oems(job: dict) -> None:
     read_ = cases.last_read(case["id"])
     if case["state"] != "needs_oem" or not read_:
         return
-    rows, esc = cases.requests(case["id"]), html.escape
-    drafts = [r for r in rows if r["status"] == "draft"]
-    for r in drafts:  # shown again: the first message may be far up, or was never sent
-        show_request(case, r)
+    rows = cases.requests(case["id"])
     room = oem.MAX_OPEN - sum(r["status"] not in cases.GIVEN_UP for r in rows)
     if room <= 0:
-        if not drafts:
-            say(f"🏭 {title(case)}\n{oem.MAX_OPEN} companies are being asked already.")
         return
     made, no_address = 0, []
     for c in oem.find(case, read_, [r["oem"] for r in rows]):
@@ -287,15 +218,9 @@ def find_oems(job: dict) -> None:
                                           **oem.draft(case, read_, oem.firm()))
         if row:
             made += 1
-            show_request(case, row)
         elif not found:
-            no_address.append(c)
-    L = [f"🏭 {title(case)}", f"{made} email draft(s) ready. Nothing is sent until you tap Send." if made else "<b>I found no company with a public email address.</b>"]
-    if no_address:
-        L += ["", "No email address on these companies' own sites. You can call them or use their form:",
-              *(f'• <a href="{esc(c["website"])}">{esc(c["name"][:60])}</a> – {esc(c["why"][:120])}' for c in no_address[:6] if c["website"].startswith("http"))]
-    L += ["", f"To add a company yourself: <code>/oem {case['id']} name@company.com Company Name</code>"]
-    say("\n".join(L), [("🔍 Find others", f"c:oem:{case['id']}"), ("🗑 Drop", f"c:drop:{case['id']}")])
+            no_address.append({k: c[k][:200] for k in ("name", "website", "why")})
+    cases.log(case["id"], "oem_search", made=made, no_address=no_address)  # the card says what came of it
 
 
 def mail(job: dict) -> None:
@@ -330,12 +255,7 @@ def mail(job: dict) -> None:
 
 def sent(case: dict, row: dict, to: str, n: int = 0) -> None:
     cases.log(case["id"], "sent", request=row["id"], reminder=n, test=row["test_mode"])
-    oem.remind_later(row, n + 1)
-    if n:  # follow-ups go quietly; only an answer is news
-        return
-    say(f"{'🔔 Reminder' if n else '📤 Email'} sent to <b>{html.escape(row['oem'][:80])}</b> ({html.escape(to)})\n{title(case)}\n"
-        f"I check for an answer every {INBOX_MINUTES} minutes.",
-        [("✅ Letter received", f"o:received:{row['id']}:0"), ("❌ They refused", f"o:refused:{row['id']}:0")])
+    oem.remind_later(row, n + 1)  # the card shows it went; only an answer is news
 
 
 def remind(job: dict) -> None:
@@ -365,19 +285,19 @@ def check_inbox() -> None:
 
 
 def _answer(case: dict, row: dict, kind: str, message) -> None:
-    who, esc = f"<b>{html.escape(row['oem'][:80])}</b>", html.escape
+    who, esc, under = f"<b>{html.escape(row['oem'][:80])}</b>", html.escape, casecard.message_id(case["id"])
     if kind == "bounce":
         cases.change_request(row["id"], ("sent",), status="bounced")
         say(f"↩️ {title(case)}\nThe email to {who} ({esc(row['email'])}) could not be delivered. If you find a better address:\n"
-            f"<code>/oem {case['id']} name@company.com {esc(row['oem'][:60])}</code>")
+            f"<code>/oem {case['id']} name@company.com {esc(row['oem'][:60])}</code>", reply_to=under)
         return
     text = mailer.text_of(message)
     if kind == "auto":
-        say(f"🤖 {title(case)}\nAutomatic answer from {who}, so I keep waiting:\n\n{esc(text[:500])}")
+        say(f"🤖 {title(case)}\nAutomatic answer from {who}, so I keep waiting:\n\n{esc(text[:500])}", reply_to=under)
         return
     if kind == "maybe":
         say(f"📨 {title(case)}\nThis email came from {who}, but it is not an answer to ours. Open it in Gmail if it matters:\n"
-            f"<i>{esc(str(message.get('Subject') or 'no subject')[:150])}</i>")
+            f"<i>{esc(str(message.get('Subject') or 'no subject')[:150])}</i>", reply_to=under)
         return
     cases.change_request(row["id"], ("sent", "replied"), status="replied", replied_at=cases.now(),
                          reply={"from": str(message.get("From"))[:200], "text": text[:5000]})
@@ -386,7 +306,7 @@ def _answer(case: dict, row: dict, kind: str, message) -> None:
         L.append(_keep_attachment(case, row, name, data))
     if drive.enabled():
         cases.enqueue(case["id"], "drive")
-    say("\n".join(L), [("✅ Letter received", f"o:received:{row['id']}:0"), ("❌ They refused", f"o:refused:{row['id']}:0")])
+    say("\n".join(L), [("✅ Letter received", f"o:received:{row['id']}:0"), ("❌ They refused", f"o:refused:{row['id']}:0")], reply_to=under)
 
 
 def _keep_attachment(case: dict, row: dict, name: str, data: bytes) -> str:
@@ -437,33 +357,10 @@ def fill_forms(job: dict) -> None:
     if drive.enabled():
         cases.enqueue(cid, "drive")
     if sign:
-        say(f"✍️ {title(case)}\n<b>{len(made)} form(s) signed and stamped</b>, dated {forms.today():%d/%m/%Y}. They are in the folder “{drive.PARTS['final']}” "
-            "in a minute. Check them before you upload anything.")
-        return
-    _report_forms(case, sheets, made, papers, failed + forms.not_fillable(case), forms.left_over(read_, list(made)),
-                  [("✍️ Apply signature and stamp", f"c:sign-{version}:{cid}")] if made and not open_ else None)
-    if open_:
-        say(*question_message(case, open_, forms.version(sheets)))
-
-
-def _report_forms(case: dict, sheets: list, made: dict, papers: dict, by_hand: list, left: list, buttons: "list | None") -> None:
-    def part(head: str, names) -> list:
-        return ["", head, *(f"• {html.escape(n[:110])}" for n in names)] if names else []
-
-    money = sorted({f["title"] for s in sheets for f in s["plan"]["forms"] for b in s["plan"]["fills"].values() if b["field"] == "price" and b["page"] in f["pages"]})
-    L = [f"📝 {title(case)}",
-         *(part("<b>Filled in on the buyer's own pages, not signed yet</b>", [n[:-4] for n in made]) or ["This bid has no form that I can fill in."]),
-         *part("📎 <b>Copies added</b>", [n[:-4] for n in papers]),
-         *part("💰 <b>Amounts of money are left empty for you in</b>", money),
-         *part("✋ <b>Fill in by hand, if there is a form in it</b>", by_hand),
-         *part("📌 <b>Still needed, not made by me</b>", left)]
-    if made or papers:
-        L += ["", f"You find them in the Drive folder “{drive.PARTS['submit']}” in a minute."]
-    if buttons:
-        L += ["", "Read them first. Then this button makes signed copies, dated today:"]
-    while len("\n".join(L)) > 4000:
-        del L[-3 if buttons else -1]
-    say("\n".join(L), buttons)
+        casecard.sync(cid, f"✍️ <b>{len(made)} form(s) signed and stamped</b>, dated {forms.today():%d/%m/%Y}. They are in the folder "
+                           f"“{drive.PARTS['final']}” in a minute. Check them before you upload anything.")
+    elif failed:
+        cases.log(cid, "forms_failed", forms=failed)  # Details lists them
 
 
 HANDLERS = {"collect": collect, "drive": to_drive, "read": read, "oem": find_oems, "mail": mail, "remind": remind, "forms": fill_forms}
@@ -501,7 +398,32 @@ def run(job: dict) -> None:
         cases.finish(job, "failed", why)
         case = cases.find("id", job["case_id"])
         reason = str(e) if isinstance(e, (cases.NotABid, gemini.BadAnswer)) else "GeM did not answer" if isinstance(e, requests.RequestException) else why
-        say(f"❌ {title(case)}\nThis step failed: {html.escape(reason[:200])}", [("🔄 Retry", f"c:{job['kind']}:{case['id']}")])
+        say(f"❌ {title(case)}\nThis step failed: {html.escape(reason[:200])}", [("🔄 Retry", f"c:{job['kind']}:{case['id']}")], casecard.message_id(case["id"]))
+    finally:
+        _card(job["case_id"])
+
+
+def _card(case_id: "int | None") -> None:
+    """Bring the case's card in line. A card that can't be updated now is put right on the next round."""
+    if case_id:
+        try:
+            casecard.sync(case_id)
+        except Exception as e:  # noqa: BLE001
+            print(f"card {case_id}: {e.__class__.__name__}: {str(e)[:80]}", flush=True)
+
+
+def daily_messages(state: dict) -> None:
+    """The cards every few minutes (taps change cases too), the to-do list once each morning."""
+    now = datetime.now(IST)
+    if time.time() >= state.get("cards_at", 0):
+        state["cards_at"] = time.time() + CARD_MINUTES * 60
+        for row in cases.tracker():
+            _card(row["id"])
+    mark = files.CASES / "last_morning.txt"
+    if now.hour >= MORNING_HOUR and not (mark.exists() and mark.read_text() == now.date().isoformat()):
+        files.CASES.mkdir(parents=True, exist_ok=True)
+        mark.write_text(now.date().isoformat())  # first: a failed list is not sent twice
+        casecard.morning()
 
 
 def recheck_open_cases() -> None:
@@ -532,6 +454,7 @@ def main() -> None:
     for left in files.CASES.glob("tmp*"):  # of a job that was cut off; only we make them, and we hold the lock
         shutil.rmtree(left, ignore_errors=True)
     started, inbox_at, told = False, 0.0, ""
+    messages: dict = {}
     while True:
         job = None
         try:
@@ -540,6 +463,7 @@ def main() -> None:
                 started = True
                 print("worker ready", flush=True)
             recheck_open_cases()
+            daily_messages(messages)
             if time.time() >= inbox_at:
                 inbox_at = time.time() + INBOX_MINUTES * 60
                 try:

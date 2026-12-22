@@ -10,7 +10,7 @@ import requests
 
 import bot
 import worker
-from gembot import cases, deep_read, files, gemini, store
+from gembot import casecard, cases, deep_read, files, gemini, store
 
 FIRM = {"id": "A", "name": "Test Firm", "mse": True, "udyam_nic_editable": True, "udyam_activity": "manufacturing", "no_upfront_money": True,
         "avg_turnover_3y_inr": 0, "past_govt_orders": [], "oem_authorisations": [], "licences": [], "own_brands": [], "nic_codes": [],
@@ -46,7 +46,7 @@ class DeepRead(unittest.TestCase):
         self.said, self.sent, self.asked, self.answer = [], [], [], copy.deepcopy(ANSWER)
         self.docs = {"Bid document": ("bid", [BID.format(no=self.no)])}
         self.status = 200
-        for target, name, new in ((worker, "say", lambda t, b=None: self.said.append((t, b))), (worker, "send_file", lambda *a: self.sent.append(a)),
+        for target, name, new in ((worker, "say", lambda t, b=None, reply_to=None: self.said.append((t, b))),
                                   (gemini.requests, "post", self.gemini), (files, "load", lambda cid, f: self.saved(f["name"])),
                                   (deep_read.yaml, "safe_load", lambda s: {"entities": [FIRM]})):
             p = mock.patch.object(target, name, new)
@@ -55,6 +55,11 @@ class DeepRead(unittest.TestCase):
         p = mock.patch.object(deep_read.cases, "ROOT", mock.MagicMock())
         p.start()
         self.addCleanup(p.stop)
+
+    def report(self):
+        """The card and its details, as the owner sees them."""
+        s = casecard.look(self.id)
+        return casecard.card(s)[0] + "\n" + casecard.details(s)
 
     def saved(self, name):
         return dict({"scanned": [], "unread": []}, pages=self.docs[name][1])
@@ -100,10 +105,10 @@ class DeepRead(unittest.TestCase):
     def test_clean_bid_goes_on_to_documents(self):
         self.answer["submit"] = [cite("Document required from seller PAN", name="PAN card", signed_by="issued certificate", format_given=False)]
         self.assertEqual(self.go()["state"], "preparing")
-        self.assertIn("No blocker found", self.said[0][0])
-        self.assertIn("PAN card", self.said[0][0])
-        self.assertNotIn("Only you can tell", self.said[0][0])
-        self.assertIn('page 1: "Document required from seller PAN"', self.sent[0][1])
+        self.assertIn("No blocker found", self.report())
+        self.assertIn("PAN card", self.report())
+        self.assertNotIn("Only you can tell", self.report())
+        self.assertIn('page 1: "Document required from seller PAN"', deep_read.as_text(cases.find("id", self.id), cases.last_read(self.id)))
         self.assertEqual(gemini.used_this_month() > 0, True)
 
     def test_turnover_blocks_and_can_be_overridden(self):
@@ -112,13 +117,13 @@ class DeepRead(unittest.TestCase):
         case = self.go()
         self.assertEqual(case["state"], "blocked")
         self.assertEqual((case["blocker"]["items"][0]["doc"], case["blocker"]["items"][0]["page"]), ("ATC", 1))
-        self.assertIn("must be at least Rs 900000", self.said[0][0])
+        self.assertIn("must be at least Rs 900000", self.report())
         self.assertIn("despite", bot.case_action("go", self.id)[0])
         self.assertIn("out of date", bot.case_action("go", self.id)[0])  # tapped twice
         self.assertEqual(cases.find("id", self.id)["state"], "preparing")
         cases.move(self.id, ("preparing",), "reading")  # read again after a corrigendum: the same blocker stays accepted
         self.assertEqual(self.go()["state"], "preparing")
-        self.assertIn("as you decided", self.said[-1][0])
+        self.assertIn("Going on despite", self.report())
         self.docs["ATC"][1][0] += " Supply of diesel needs a licence."
         self.answer["requirements"] = [cite("Supply of diesel needs a licence", file=2, topic="licence", text="A diesel licence.", mandatory=True)]
         cases.move(self.id, ("preparing",), "reading")
@@ -127,7 +132,7 @@ class DeepRead(unittest.TestCase):
     def test_invented_fact_never_decides(self):
         self.answer["facts"] = [cite("annual turnover of at least 50 crore", field="turnover_min", value="500000000")]
         self.assertEqual(self.go()["state"], "preparing")
-        self.assertIn("could not confirm", self.said[0][0])
+        self.assertIn("could not confirm", self.report())
 
     def test_experience_stated_only_in_the_buyers_terms(self):
         self.docs["ATC"] = ("atc", ["Bidder must have executed similar works in the last seven years."])
@@ -168,7 +173,7 @@ class DeepRead(unittest.TestCase):
             ("eligibility", "Must be a registered company.", True), ("location", "Office in Bihar.", True),
             ("licence", "ISO is welcome.", False), ("payment", "Paid in 45 days.", True))]
         self.go()
-        text = self.said[0][0].split("Only you can tell")[1]
+        text = self.report().split("Only you can tell")[1].split("To submit")[0]
         self.assertTrue("registered company" in text and "Bihar" in text)
         self.assertFalse("ISO" in text or "45 days" in text)
 
@@ -186,7 +191,7 @@ class DeepRead(unittest.TestCase):
     def test_oem_letter(self):
         self.answer["requirements"] = [cite("EMD Detail /Required No", topic="oem_authorisation", text="A dealer needs the OEM's letter.", mandatory=True)]
         self.assertEqual(self.go()["state"], "needs_oem")
-        self.assertIn("OEM's letter", self.said[0][0].replace("&#x27;", "'"))
+        self.assertIn("OEM's letter", self.report().replace("&#x27;", "'"))
 
     def test_corrigendum_beats_the_bid(self):
         self.docs = {"Corrigendum": ("corrigendum", ["EMD of Rs 5000 is now required from all bidders including MSE."]), **self.docs}
@@ -247,7 +252,8 @@ class DeepRead(unittest.TestCase):
         self.answer.update(requirements=many, conflicts=[cite("x", text="<&>" * 60)] * 20, summary="<&>" * 300,
                            submit=[cite("x", name="<&>" * 60, signed_by="oem", format_given=True)] * 60)
         self.go()
-        self.assertLessEqual(len(self.said[0][0]), 4096)
+        s = casecard.look(self.id)
+        self.assertLessEqual(max(len(casecard.card(s)[0]), len(casecard.details(s))), 4096)
 
 
 if __name__ == "__main__":

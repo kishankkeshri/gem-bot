@@ -57,14 +57,15 @@ def keyboard(sid: str, status: str = "new") -> str:
     return json.dumps({"inline_keyboard": rows})
 
 
-def case_lines(t: dict) -> list[str]:
-    """One row of the bid_tracker view, as shown by /tracker and /case."""
-    days = t["days_left"]
+def when_text(days: "int | None") -> str:
     when = ("end date not known" if days is None else f"closed {-days} day(s) ago by the last known date" if days < 0
             else "closes TODAY" if days == 0 else f"closes in {days} day{'s' if days != 1 else ''}")
-    if days is not None and 0 <= days <= 3:
-        when = f"⏰ <b>{when}</b>"
-    L = [f"<b>{html.escape(t['title'][:100])}</b>", f"<code>{html.escape(t['bid_ref'])}</code> · {when}",
+    return f"⏰ <b>{when}</b>" if days is not None and 0 <= days <= 3 else when
+
+
+def case_lines(t: dict) -> list[str]:
+    """One row of the bid_tracker view, as shown by /tracker."""
+    L = [f"<b>{html.escape(t['title'][:100])}</b>", f"<code>{html.escape(t['bid_ref'])}</code> · {when_text(t['days_left'])}",
          f"👉 {html.escape(t['next_action'] or t['state'].capitalize())}"]
     if t["files_missing"]:
         L.append(f"⚠️ {t['files_missing']} file(s) not read – see the case's file list")

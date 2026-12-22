@@ -9,11 +9,12 @@ from pathlib import Path
 from unittest import mock
 
 import offline  # noqa: F401 - first
+from offline import chat
 import requests
 
 import bot
 import worker
-from gembot import cases, files, gem_files, store
+from gembot import casecard, cases, files, gem_files, store
 
 B = "https://bidplus.gem.gov.in"
 SOON = datetime.now(worker.IST) + timedelta(days=9)
@@ -90,11 +91,12 @@ class Worker(unittest.TestCase):
         self.gem, self.said = FakeGem(), []
         for target, name, new in ((files, "CASES", Path(tmp.name) / "cases"), (worker, "wait_for_daily_run", lambda: None),
                                   (gem_files, "PoliteSession", lambda *a: self.gem), (worker, "HANDLERS", {"collect": worker.collect}),
-                                  (worker, "say", lambda text, buttons=None: self.said.append((text, buttons)))):
+                                  (worker, "say", lambda text, buttons=None, reply_to=None: self.said.append((text, buttons)))):
             p = mock.patch.object(target, name, new)
             p.start()
             self.addCleanup(p.stop)
         store._req("PATCH", "pipeline_jobs", params={"status": "in.(queued,running)"}, body={"status": "cancelled"})
+        chat.clear()
         Worker.ref += 1
         self.no, self.id = f"GEM/2026/B/{Worker.ref}", Worker.ref
         self.up = f"{B}/resources/upload_nas/x/bidding"
@@ -132,6 +134,7 @@ class Worker(unittest.TestCase):
     def again(self, case):
         cases.enqueue(case["id"], "collect", quiet=True)
         self.said.clear()
+        chat.pings.clear()
         self.work()
 
     # ── the ordinary case ──
@@ -144,14 +147,15 @@ class Worker(unittest.TestCase):
         self.assertIn("2: Banner | 10", files.load(case["id"], rows["22.xlsx"])["pages"][0])
         self.assertEqual(self.state(case), "reading")
         self.assertEqual([j["kind"] for j in store._req("GET", "pipeline_jobs", params={"case_id": f"eq.{case['id']}", "status": "eq.queued"})], ["read"])
-        self.assertEqual(len(self.said), 1)
+        self.assertEqual(self.said, [])  # the card says it
+        self.assertIn("Reading the documents", chat.card(case["id"])[0])
 
     def test_morning_check_is_silent_and_cheap_when_nothing_changed(self):
         case = self.open()
         self.work()
         self.gem.asked.clear()
         self.again(case)
-        self.assertEqual(self.said, [])
+        self.assertEqual((self.said, chat.pings), ([], []))
         self.assertFalse([u for u in self.gem.asked if "/resources/" in u])
 
     # ── dates ──
@@ -170,7 +174,7 @@ class Worker(unittest.TestCase):
         got = cases.find("id", case["id"])
         self.assertEqual(datetime.fromisoformat(got["end_at"]).astimezone(worker.IST).strftime("%Y-%m-%d %H"), f"{later:%Y-%m-%d} 09")
         self.assertEqual(got["state"], "ready")
-        self.assertIn("End date is now", self.said[0][0])
+        self.assertIn("end date is now", chat.pings[0])
 
     def test_changed_terms_are_fetched_and_read_again(self):
         case = self.open()
@@ -181,7 +185,7 @@ class Worker(unittest.TestCase):
         self.gem.pages[f"{self.up}/biddoc/new.pdf"] = make_pdf([WORDS])
         self.again(case)
         self.assertEqual(self.state(case), "reading")
-        self.assertIn("documents changed", self.said[0][0])
+        self.assertIn("documents changed", chat.pings[0])
         rows = self.rows(case)
         self.assertIn("EMD is now 5000", files.load(case["id"], rows["Corrigendum"])["pages"][0])
         self.assertIn("new.pdf", rows)
@@ -207,7 +211,8 @@ class Worker(unittest.TestCase):
         self.publish(end=datetime.now(worker.IST) - timedelta(hours=5))
         self.again(case)
         self.assertEqual(self.state(case), "expired")
-        self.assertIn("closed on", self.said[0][0])
+        self.assertIn("closed on", chat.pings[0])
+        self.assertIn("Closed by the buyer", chat.card(case["id"])[0])
         self.assertEqual(self.open()["state"], "collecting")  # Go ahead again reopens it
 
     # ── changed and odd files ──
@@ -260,9 +265,10 @@ class Worker(unittest.TestCase):
         self.work()
         self.assertEqual(self.gem.asked.count(url), cases.MAX_ATTEMPTS)
         self.assertEqual(self.rows(case)["Scope of Work (11.pdf)"]["status"], "failed")
-        text, buttons = self.said[-1]
-        self.assertIn("dropped the connection", text)
-        self.assertEqual(buttons[0][1], f"c:collect:{case['id']}")
+        text, buttons = chat.card(case["id"])
+        self.assertIn("could not be fetched", text)
+        self.assertIn("🔄 Retry files", buttons)
+        self.assertIn("dropped the connection", casecard.details(casecard.look(case["id"])))
         self.assertEqual(self.state(case), "reading")  # the rest is read; the gap stays visible
         self.gem.pages[url] = self.files[url]
         self.assertIn("again", bot.case_action("collect", case["id"])[0])
@@ -301,7 +307,7 @@ class Worker(unittest.TestCase):
     def test_tender_without_a_document(self):
         case = cases.go_ahead({"bid_ref": f"iitism:N-{self.id}", "title": "T", "doc_url": None})[0]
         self.work()
-        self.assertIn("No document has been published", self.said[0][0])
+        self.assertIn("No document has been published", chat.card(case["id"])[0])
         self.assertEqual(self.gem.asked, [])
         self.assertEqual(self.rows(case), {})
 
@@ -339,7 +345,7 @@ class Worker(unittest.TestCase):
     def test_id_learnt_later_fetches_the_corrigendum(self):
         case = self.open(gem_id=None, doc_url=None)
         self.work()
-        self.assertIn("don't have GeM's link", self.said[0][0])
+        self.assertIn("No GeM link", casecard.details(casecard.look(case["id"])))
         self.open()
         self.work()
         self.assertIn(f"{B}/bidding/bid/viewCorrigendum/{self.id}", self.gem.asked)
