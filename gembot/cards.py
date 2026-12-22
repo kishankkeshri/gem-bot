@@ -15,10 +15,14 @@ from gembot.report import EMOJI, item, rupees
 API = "https://api.telegram.org/bot{token}/{method}"
 
 
+NET_WAITS = (5, 20, 60, 120, 240)  # seconds between tries when Telegram can't be reached: rides out a short outage
+
+
 def tg(token: str, method: str, **data) -> dict:
+    """Errors never carry the URL: it holds the bot's token."""
     files = data.pop("files", None)
     for attempt in range(3):
-        r = requests.post(API.format(token=token, method=method), data=data, files=files, timeout=60)
+        r = _post(token, method, data, files)
         if r.status_code == 429:  # Telegram flood control: wait what it asks
             time.sleep(int(r.json().get("parameters", {}).get("retry_after", 5)) + 1)
             continue
@@ -26,6 +30,17 @@ def tg(token: str, method: str, **data) -> dict:
             raise RuntimeError(f"Telegram {method} {r.status_code}: {r.json().get('description', r.text[:200])}")
         return r.json()["result"]
     raise RuntimeError(f"Telegram {method} kept rate-limiting")
+
+
+def _post(token: str, method: str, data: dict, files) -> requests.Response:
+    for wait in NET_WAITS + (None,):
+        try:
+            return requests.post(API.format(token=token, method=method), data=data, files=files, timeout=60)
+        except requests.RequestException as e:
+            if wait is None:
+                raise RuntimeError(f"Telegram {method} unreachable ({e.__class__.__name__})") from None
+            print(f"  Telegram unreachable ({e.__class__.__name__}), trying again in {wait} s", flush=True)
+            time.sleep(wait)
 
 
 def keyboard(sid: str, status: str = "new") -> str:

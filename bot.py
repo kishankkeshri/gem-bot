@@ -418,7 +418,7 @@ def main() -> None:
                 except Exception as e:  # noqa: BLE001 - one bad update must not stop the listener
                     print("update failed:", e, flush=True)
         except requests.RequestException as e:
-            print("poll error:", e, flush=True)
+            print("poll error:", e.__class__.__name__, flush=True)  # the URL holds the token
             time.sleep(10)
 
 

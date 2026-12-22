@@ -441,11 +441,12 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001 - tell the owner instead of failing silently on the Pi
-        traceback.print_exc()
+        token = os.environ.get("TELEGRAM_BOT_TOKEN") or "\0"
+        print(traceback.format_exc().replace(token, "<token>"), file=sys.stderr)  # an error from a library may quote a URL with it
         try:
             load_dotenv(ROOT / ".env")
             cards.tg(os.environ["TELEGRAM_BOT_TOKEN"], "sendMessage", chat_id=os.environ["TELEGRAM_CHAT_ID"],
-                     text=f"❌ Daily bid run failed: {exc.__class__.__name__}: {str(exc)[:300]}\n"
+                     text=f"❌ Daily bid run failed: {exc.__class__.__name__}: {str(exc).replace(token, '<token>')[:300]}\n"
                           "Logs: journalctl -u gembot-daily -n 100")
         except Exception:  # noqa: BLE001
             pass
