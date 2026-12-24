@@ -89,6 +89,27 @@ def send(request_id: int, n: int = 0, again: bool = False) -> str:
         return to
     if again:
         raise Unsure
+    _deliver(m, to)
+    return to
+
+
+def answer(row: dict, message, body: str) -> str:
+    """Our answer to their email, in its thread, sent once (never retried). -> the address it went to."""
+    theirs = parseaddr(str(message.get("From") or ""))[1].lower()
+    to = (theirs if oem.EMAIL.fullmatch(theirs or "") else row["email"]) if live() and not row["test_mode"] else us()
+    m = EmailMessage()
+    m["From"], m["To"] = formataddr((oem.firm()["name"], us())), to
+    m["Subject"] = ("" if to != us() else f"[TEST, meant for {theirs or row['email']}] ") + "Re: " + oem.subject(row)
+    m["Date"], m["Message-ID"] = formatdate(localtime=True), make_msgid("gembot", us().split("@")[1])
+    m["In-Reply-To"] = str(message.get("Message-ID") or row["message_id"])
+    m["References"] = f"{row['message_id']} {m['In-Reply-To']}".strip()
+    m.set_content(body)
+    _deliver(m, to)
+    return to
+
+
+def _deliver(m: EmailMessage, to: str) -> None:
+    mid = m["Message-ID"]
     try:
         s = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60)
     except OSError as e:
@@ -109,7 +130,6 @@ def send(request_id: int, n: int = 0, again: bool = False) -> str:
                 raise Unsure from None
     finally:
         s.close()
-    return to
 
 
 # ── reading ─────────────────────────────────────────────────────────────────

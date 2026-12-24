@@ -435,7 +435,51 @@ class Oem(unittest.TestCase):
         self.said.clear()
         with mock.patch.object(oem, "minutes_to_working_day", lambda: 0):
             self.work(("remind", "mail"))
-        self.assertEqual((self.said, len(self.mail.sent)), ([], 1))
+        self.assertEqual((self.said, len(self.mail.sent)), ([], 2))  # our request and our answer to them, no follow-up
+
+    # ── writing back ──
+    def test_every_answer_gets_our_details_and_whom_to_call(self):
+        contact = dict(US, contact={"name": "Kishan", "title": "Client Relations", "phone": "9000000002"})
+        with mock.patch.object(oem, "firm", lambda: contact), mock.patch.object(worker.forms, "details", lambda: {"address": "Bank More, Dhanbad"}):
+            r = self.send()
+            self.assertIn("Kishan\nClient Relations\nTest Firm\nPhone: 9000000002", self.mail.sent[0][1].get_content())
+            text, _ = self.answer("Kindly share your contact details and address.", to=r["message_id"])
+        (to,), m = self.mail.sent[-1]
+        body = m.get_content()
+        self.assertEqual(to, "us@gmail.com")  # test mode
+        self.assertTrue(m["Subject"].startswith("[TEST, meant for sales@mill.co.in] Re: "))
+        self.assertEqual(m["In-Reply-To"], "<a0@mill>")
+        self.assertIn(r["message_id"], m["References"])
+        for part in ("Kishan, Client Relations", "Phone - 9000000002", "Bank More, Dhanbad", "us@gmail.com", "please call Kishan on 9000000002"):
+            self.assertIn(part, body)
+        self.assertIn("I wrote back", text)
+
+    def test_writing_back_stops_after_three(self):
+        r = self.send()
+        for n in range(4):
+            text, _ = self.answer(f"Question {n}?", to=r["message_id"])
+        self.assertEqual(len(self.mail.sent), 1 + oem.MAX_ANSWERS)
+        self.assertIn("please reply yourself", text)
+
+    def test_a_plain_no_is_marked_and_others_are_looked_for(self):
+        r = self.send()
+        self.assertIsNone(self.answer("Regret for this item.\n\nRegards", to=r["message_id"]))
+        self.assertEqual(cases.request(r["id"])["status"], "refused")
+        self.assertEqual(len(self.mail.sent), 1)  # no answer to a no
+        self.assertIn("declined", chat.pings[-1])
+        self.assertTrue(store._req("GET", "pipeline_jobs", params={"case_id": f"eq.{self.id}", "kind": "eq.oem", "status": "eq.queued"}))
+        self.assertFalse(oem.declined("Yes we can supply. " + "x" * 700 + " we regret nothing"))
+        self.assertTrue(oem.declined("Sorry, we do not deal in this product."))
+
+    def test_no_more_than_nine_makers_per_bid(self):
+        with mock.patch.object(oem, "MAX_ASKED", 1):
+            r = self.send()
+            cases.change_request(r["id"], ("sent",), status="refused")
+            self.found.insert(0, {"name": "Loom", "website": "https://loom.in", "contact_page": "", "why": ""})
+            self.web["https://loom.in"] = "info@loom.in"
+            cases.enqueue(self.id, "oem")
+            self.work()
+        self.assertEqual(len(cases.requests(self.id)), 1)
 
     def test_continue_anyway_starts_the_search(self):
         cases.move(self.id, ("needs_oem",), "blocked", blocker={"items": [], "next": "needs_oem"})

@@ -22,6 +22,12 @@ from gembot import cases, gemini
 MAX_OPEN = 3               # requests per bid at once
 FOLLOW_UP_DAYS = 1  # each follow-up goes out by itself a day after the email before it; never on a Sunday
 MAX_REMINDERS = 2
+MAX_ASKED = 9              # makers asked per bid in all: after refusals the bot looks for others up to this
+MAX_ANSWERS = 3            # our automatic answers per maker: a back-and-forth beyond that is for the owner
+DECLINED = re.compile(r"\b(regret|unable to (supply|offer|quote|support|help|participate)|not able to (supply|offer|quote|support|help)|"
+                      r"(can ?not|can't|won't|will not) (be able to )?(supply|offer|quote|support|participate)|"
+                      r"(do not|don't|does not|doesn't) (deal|manufacture|make|supply|have)|not interested|no longer (make|manufacture|supply)|"
+                      r"discontinued|not in our (range|scope|portfolio)|out of our scope)\b", re.I)
 MAX_PAGES = 5              # opened per company
 MAX_HTML = 3 * 1024 * 1024
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -196,7 +202,28 @@ def minutes_to_working_day(now: "datetime | None" = None) -> float:
 
 
 def signature(us: dict) -> list:
-    return ["Regards,", us["signatory"], us["signatory_title"], us["name"]]
+    """Makers deal with the firm's contact person (Kishan, from 24 Dec 2026); buyers' papers keep the signatory."""
+    c = us.get("contact")
+    return ["Regards,", c["name"], c["title"], us["name"], f"Phone: {c['phone']}"] if c else ["Regards,", us["signatory"], us["signatory_title"], us["name"]]
+
+
+def declined(text: str) -> bool:
+    """A plain no from the maker. Only their first lines count: a quoted earlier email must not decide it."""
+    return bool(DECLINED.search(text[:600]))
+
+
+def answer(row: dict, us: dict, email: str, address: str, papers: bool) -> str:
+    """Our short reply to a maker's answer: thanks, who we are, how to reach us, where the bid is."""
+    c, link = us.get("contact"), next((x.split(":", 1)[1].strip() for x in row["body"].splitlines() if x.startswith("Bid document:")), "")
+    L = ["Dear Sir/Madam,", "", "Thank you for your reply." + (" We have received your documents and will go through them." if papers else ""), "",
+         "Our details:", f"Firm - {us['name']}"]
+    L += [f"Contact - {c['name']}, {c['title']}", f"Phone - {c['phone']}"] if c else [f"Contact - {us['signatory']}, {us['signatory_title']}"]
+    L += [f"Email - {email}", f"Address - {address}", ""]
+    if link:
+        L += [f"The bid document, with the full specification and quantity: {link}", ""]
+    if c:
+        L += [f"For anything quicker, please call {c['name']} on {c['phone']}.", ""]
+    return "\n".join(L + signature(us))
 
 
 def subject(row: dict, n: int = 0) -> str:

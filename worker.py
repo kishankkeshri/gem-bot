@@ -206,7 +206,7 @@ def find_oems(job: dict) -> None:
     if case["state"] != "needs_oem" or not read_:
         return
     rows = cases.requests(case["id"])
-    room = oem.MAX_OPEN - sum(r["status"] not in cases.GIVEN_UP for r in rows)
+    room = min(oem.MAX_OPEN - sum(r["status"] not in cases.GIVEN_UP for r in rows), oem.MAX_ASKED - len(rows))
     if room <= 0:
         return
     made, no_address = 0, []
@@ -308,6 +308,7 @@ def _answer(case: dict, row: dict, kind: str, message) -> None:
     who, esc, under = f"<b>{html.escape(row['oem'][:80])}</b>", html.escape, casecard.message_id(case["id"])
     if kind == "bounce":
         cases.change_request(row["id"], ("sent",), status="bounced")
+        _ask_others_if_none_left(case)
         say(f"↩️ {title(case)}\nThe email to {who} ({esc(row['email'])}) could not be delivered. If you find a better address:\n"
             f"<code>/oem {case['id']} name@company.com {esc(row['oem'][:60])}</code>", reply_to=under)
         return
@@ -319,14 +320,42 @@ def _answer(case: dict, row: dict, kind: str, message) -> None:
         say(f"📨 {title(case)}\nThis email came from {who}, but it is not an answer to ours. Open it in Gmail if it matters:\n"
             f"<i>{esc(str(message.get('Subject') or 'no subject')[:150])}</i>", reply_to=under)
         return
-    cases.change_request(row["id"], ("sent", "replied"), status="replied", replied_at=cases.now(),
-                         reply={"from": str(message.get("From"))[:200], "text": text[:5000]})
-    L = [f"📬 {title(case)}", f"Answer from {who}:", "", (esc(text[:1800]) or "<i>(no text, only what is attached)</i>") + ("…\n(the rest is in Gmail)" if len(text) > 1800 else "")]
-    for name, data in mailer.attachments(message):
+    reply, papers = {"from": str(message.get("From"))[:200], "text": text[:5000]}, mailer.attachments(message)
+    if not papers and oem.declined(text) and cases.change_request(row["id"], ("sent", "replied"), status="refused", replied_at=cases.now(), reply=reply):
+        casecard.sync(case["id"], f"❌ {who} declined: “{esc(text[:150])}”")
+        _ask_others_if_none_left(case)
+        return
+    cases.change_request(row["id"], ("sent", "replied"), status="replied", replied_at=cases.now(), reply=reply)
+    L = [f"📬 {title(case)}", f"Answer from {who}:", "", (esc(text[:400]) or "<i>(no text, only what is attached)</i>") + ("…" if len(text) > 400 else "")]
+    for name, data in papers:
         L.append(_keep_attachment(case, row, name, data))
     if drive.enabled():
         cases.enqueue(case["id"], "drive")
+    L.append(_answer_back(case, row, message, bool(papers)))
     say("\n".join(L), [("✅ Letter received", f"o:received:{row['id']}:0"), ("❌ They refused", f"o:refused:{row['id']}:0")], reply_to=under)
+
+
+def _answer_back(case: dict, row: dict, message, papers: bool) -> str:
+    """Write back by ourselves (owner's choice of 24 Dec 2026): thanks, our details, whom to call. -> a line for the message"""
+    if sum(e.get("request") == row["id"] for e in cases.events(case["id"], "answered")) >= oem.MAX_ANSWERS:
+        return "✋ Not answered by me: we have written back to them often enough, please reply yourself"
+    try:
+        address = forms.details().get("address", "")
+    except Exception:  # noqa: BLE001 - the firm's papers are not on this machine
+        address = ""
+    try:
+        to = mailer.answer(row, message, oem.answer(row, oem.firm(), mailer.us(), address, papers))
+    except (mailer.Refused, mailer.Unsure, Wait) as e:
+        return f"⚠️ I could not write back ({html.escape(str(e) or e.__class__.__name__)[:80]}), please reply yourself"
+    cases.log(case["id"], "answered", request=row["id"], to=to)
+    return "↩️ I wrote back with our details and the contact number"
+
+
+def _ask_others_if_none_left(case: dict) -> None:
+    """Every maker said no or could not be reached: look for others, up to oem.MAX_ASKED in all."""
+    rows = cases.requests(case["id"])
+    if case["state"] == "needs_oem" and all(r["status"] in cases.GIVEN_UP for r in rows) and len(rows) < oem.MAX_ASKED:
+        cases.enqueue(case["id"], "oem")
 
 
 def _keep_attachment(case: dict, row: dict, name: str, data: bytes) -> str:
