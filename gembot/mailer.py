@@ -94,21 +94,38 @@ def send(request_id: int, n: int = 0, again: bool = False) -> str:
 
 
 def answer(row: dict, message, body: str) -> str:
-    """Our answer to their email, in its thread, sent once (never retried). -> the address it went to."""
-    theirs = parseaddr(str(message.get("From") or ""))[1].lower()
-    to = (theirs if oem.EMAIL.fullmatch(theirs or "") else row["email"]) if live() and not row["test_mode"] else us()
+    """Our answer to their email, as a reply to all: to the sender (or their Reply-To), the others on it copied.
+    Sent once (never retried). -> the addresses it went to, comma-separated."""
+    to, cc = reply_all(message, row["email"])
+    test = not live() or row["test_mode"]
     m = EmailMessage()
-    m["From"], m["To"] = formataddr((oem.firm()["name"], us())), to
-    m["Subject"] = ("" if to != us() else f"[TEST, meant for {theirs or row['email']}] ") + "Re: " + oem.subject(row)
+    m["From"], m["To"] = formataddr((oem.firm()["name"], us())), us() if test else to
+    if cc and not test:
+        m["Cc"] = ", ".join(cc)
+    m["Subject"] = (f"[TEST, meant for {', '.join([to, *cc])}] " if test else "") + "Re: " + oem.subject(row)
     m["Date"], m["Message-ID"] = formatdate(localtime=True), make_msgid("gembot", us().split("@")[1])
     m["In-Reply-To"] = str(message.get("Message-ID") or row["message_id"])
     m["References"] = f"{row['message_id']} {m['In-Reply-To']}".strip()
     m.set_content(body)
-    _deliver(m, to)
-    return to
+    sent_to = [us()] if test else [to, *cc]
+    _deliver(m, sent_to)
+    return ", ".join(sent_to)
 
 
-def _deliver(m: EmailMessage, to: str) -> None:
+def reply_all(message, fallback: str) -> "tuple[str, list]":
+    """-> (to, cc) as a mail program's Reply all: never ourselves, nobody twice, at most 10 copied."""
+    from email.utils import getaddresses
+    def addrs(*names):
+        return [a.lower() for _, a in getaddresses([str(message.get(n) or "") for n in names]) if oem.EMAIL.fullmatch(a or "")]
+    to = next(iter(addrs("Reply-To") or addrs("From")), fallback.lower())
+    cc = []
+    for a in addrs("To", "Cc"):
+        if a not in (to, us().lower()) and a not in cc:
+            cc.append(a)
+    return to, cc[:10]
+
+
+def _deliver(m: EmailMessage, to: "str | list") -> None:
     mid = m["Message-ID"]
     try:
         s = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=60)
@@ -122,7 +139,7 @@ def _deliver(m: EmailMessage, to: str) -> None:
         except (smtplib.SMTPException, OSError) as e:
             raise Wait(f"Gmail unreachable ({e.__class__.__name__})", 10) from None
         try:
-            s.send_message(m, us(), [to])
+            s.send_message(m, us(), [to] if isinstance(to, str) else to)
         except (smtplib.SMTPRecipientsRefused, smtplib.SMTPResponseException) as e:  # an answer, so it did not go out
             raise Refused(f"Gmail did not accept it ({getattr(e, 'smtp_code', 'address refused')})") from None
         except (smtplib.SMTPException, OSError):

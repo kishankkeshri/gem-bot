@@ -454,6 +454,17 @@ class Oem(unittest.TestCase):
             self.assertIn(part, body)
         self.assertIn("I wrote back", text)
 
+    def test_writing_back_keeps_everyone_on_the_thread(self):
+        r = self.send()
+        with mock.patch.dict(os.environ, PIPELINE="live"):
+            cases.change_request(r["id"], ("sent",), test_mode=False)
+            self.answer("Please see attached.", to=r["message_id"], To="US@gmail.com, boss@mill.co.in", Cc="Sales <sales@mill.co.in>, desk@mill.co.in, boss@mill.co.in",
+                        Reply_To="omkar@mill.co.in")
+        to, m = self.mail.sent[-1]
+        self.assertEqual((m["To"], m["Cc"]), ("omkar@mill.co.in", "boss@mill.co.in, sales@mill.co.in, desk@mill.co.in"))
+        self.assertEqual(to, ["omkar@mill.co.in", "boss@mill.co.in", "sales@mill.co.in", "desk@mill.co.in"])
+        self.assertEqual(mailer.reply_all({"From": "x"}, "Sales@Mill.co.in"), ("sales@mill.co.in", []))
+
     def test_writing_back_stops_after_three(self):
         r = self.send()
         for n in range(4):
