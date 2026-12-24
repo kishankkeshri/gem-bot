@@ -465,6 +465,15 @@ class Oem(unittest.TestCase):
         self.assertEqual(to, ["omkar@mill.co.in", "boss@mill.co.in", "sales@mill.co.in", "desk@mill.co.in"])
         self.assertEqual(mailer.reply_all({"From": "x"}, "Sales@Mill.co.in"), ("sales@mill.co.in", []))
 
+    def test_a_signature_logo_is_no_document(self):
+        m = EmailMessage()
+        m.set_content("We will get back to you.")
+        m.add_attachment(b"x" * 500, maintype="image", subtype="png", filename="image.png")
+        m.add_attachment(b"x" * 500, maintype="image", subtype="png", filename="logo.png", disposition="inline")
+        m.add_attachment(b"x" * 200_000, maintype="image", subtype="jpeg", filename="letter.jpg")
+        m.add_attachment(b"%PDF-1.4", maintype="application", subtype="pdf", filename="maf.pdf")
+        self.assertEqual([n for n, _ in mailer.attachments(m)], ["letter.jpg", "maf.pdf"])
+
     def test_writing_back_stops_after_three(self):
         r = self.send()
         for n in range(4):

@@ -22,6 +22,7 @@ from gembot.cases import Wait
 
 FIELDS = "FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED X-AUTOREPLY PRECEDENCE X-FAILED-RECIPIENTS CONTENT-TYPE DATE"
 MAX_MAIL = 40 * 1024 * 1024
+LOGO_BYTES = 80 * 1024  # a smaller picture is a logo; a scanned letter is bigger
 
 
 class Refused(Exception):
@@ -263,10 +264,13 @@ def text_of(m) -> str:
 
 
 def attachments(m) -> list:
-    """-> [(name, bytes)]"""
+    """-> [(name, bytes)], without the logos of a signature: pictures shown in the text, or small ones."""
     out = []
     for part in m.iter_attachments():
         data = part.get_payload(decode=True)
+        picture = part.get_content_maintype() == "image"
+        if picture and (part.get_content_disposition() == "inline" or part.get("Content-ID") or len(data or b"") < LOGO_BYTES):
+            continue
         if data:
             out.append((os.path.basename((part.get_filename() or "attachment").replace("\\", "/"))[-100:], data))
     return out[:15]
