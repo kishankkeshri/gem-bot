@@ -36,8 +36,12 @@ FREE = ("gmail.com", "yahoo.com", "yahoo.co.in", "yahoo.in", "hotmail.com", "out
 # Listing and social sites: an address there is rarely the manufacturer's own
 NOT_OWN_SITE = ("indiamart.", "tradeindia.", "justdial.", "exportersindia.", "alibaba.", "facebook.", "linkedin.", "instagram.",
                 "youtube.", "amazon.", "flipkart.", "moglix.", "industrybuying.", "google.", "wikipedia.", "gem.gov.in", "zaubacorp.")
-WRONG_DESK = re.compile(r"no-?reply|career|^hr|^jobs?|recruit|privacy|abuse|webmaster|example|sentry|investor|grievance|\.(?:png|jpe?g|gif|webp|svg)$", re.I)
-RIGHT_DESK = re.compile(r"^(?:sales|tender|govt|marketing|enquir|inquir|info|contact|business|export|mail|office)", re.I)
+WRONG_DESK = re.compile(r"no-?reply|career|(?:^|[._-]|corp)hr\b|^jobs?|recruit|privacy|abuse|webmaster|example|sentry|investor|grievance|secretar|"
+                        r"^legal|^media|^press|^csr|^purchase|procure|vendor|\.(?:png|jpe?g|gif|webp|svg)$", re.I)  # 24 Dec 2026: corphr@ got through
+# Which desk answers a seller: sales first, a general inbox next, the consumer help desks last
+DESKS = (re.compile(r"^(?:sales|tender|govt|government|institution|b2b|business|marketing|enquir|inquir|export)", re.I),
+         re.compile(r"^(?:info|contact|mail|office)", re.I))
+LOW_DESK = re.compile(r"customer|consumer|care|support|service|helpdesk|^cs@|complain", re.I)
 
 SCHEMA = {"type": "OBJECT", "required": ["companies"], "properties": {"companies": {"type": "ARRAY", "items": {
     "type": "OBJECT", "required": ["name", "website", "contact_page", "why"], "properties": {
@@ -143,7 +147,12 @@ def _best(soup: BeautifulSoup, home: str) -> "str | None":
         tag.decompose()
     found = dict.fromkeys(m.group(0).lower().rstrip(".") for t in (*links, soup.get_text(" ")) for m in EMAIL.finditer(t))
     ok = [e for e in found if not WRONG_DESK.search(e) and _rank(e, home) < 3]
-    return min(ok, key=lambda e: (_rank(e, home), not RIGHT_DESK.search(e)), default=None)
+    return min(ok, key=lambda e: (_rank(e, home), _desk(e)), default=None)
+
+
+def _desk(address_: str) -> int:
+    """0 sales, 1 a general inbox, 2 a person or anything else, 3 a consumer help desk."""
+    return next((n for n, desk in enumerate(DESKS) if desk.search(address_)), 3 if LOW_DESK.search(address_) else 2)
 
 
 # ── what we write ───────────────────────────────────────────────────────────
@@ -163,21 +172,24 @@ def draft(case: dict, read: dict, us: dict) -> dict:
     ref = case["bid_ref"].split(":", 1)[-1]
     bid = [("Bid number", ref), ("Buyer", case["org"]), ("Item", case["title"][:200]), ("Specification", specs[:500]),
            ("Bid closes", _day(end) if end else ""), ("Bid document", case["doc_url"])]
+    service = bool(re.search(r"\bservices?\b", case["title"], re.I))
+    what = re.sub(r"^custom bid for services\s*-\s*", "", " ".join(case["title"].split()), flags=re.I)
+    short = "" if re.match(r"item \d", what, re.I) else what[:60].rsplit(" ", 1)[0] if len(what) > 60 else what
     need = ["An authorisation letter for this bid in the name of our firm, on your letterhead, signed and stamped"
             + (" (the bid gives a format, which we will send you)" if any(s["signed_by"] == "oem" and s["format_given"] for s in read["submit"]) else ""),
-            "Your quotation with GST, freight and delivery time",
-            "The data sheet or test certificate that shows the specification is met"]
+            "Your quotation with GST and the time you need" if service else "Your quotation with GST, freight and delivery time",
+            "Your scope of work and the details of your service team" if service else "The data sheet or test certificate that shows the specification is met"]
     if any(r["topic"] == "experience" for r in read["requirements"]):
         need.append("Copies of past supply orders for this item to government departments or PSUs, with proof of supply")
     need += [s["name"][:150] for s in read["submit"] if s["signed_by"] == "oem" and not re.search(r"authori[sz]ation|\bMAF\b", s["name"], re.I)][:5]
     about = f"We are {us['name']}" + (", a Udyam-registered MSE." if us.get("mse") else ".")
     body = "\n".join([
-        "Dear Sir/Madam,", "", f"{about} We would like to offer your product in the government bid below and request your support.", "",
+        "Dear Sir/Madam,", "", f"{about} We would like to offer your {'service' if service else 'product'} in the government bid below and request your support.", "",
         *(f"{k}: {' '.join(str(v).split())}" for k, v in bid if v), "",
-        "If you can supply this item, please send us:", *(f"{i}. {n}" for i, n in enumerate(need, 1)), "",
+        f"If you can {'provide this service' if service else 'supply this item'}, please send us:", *(f"{i}. {n}" for i, n in enumerate(need, 1)), "",
         f"The time is short, so a reply by {_day(by)} would help us. If you work through a dealer for such bids, please give us their contact.", "",
         *signature(us)])
-    return {"subject": f"Authorisation and quotation for government bid {ref}", "body": body}
+    return {"subject": f"Authorisation and quotation for government bid {ref}" + (f": {short}" if short else ""), "body": body}
 
 
 def reminder(row: dict, us: dict, n: int = 1) -> str:

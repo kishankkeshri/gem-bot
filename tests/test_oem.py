@@ -163,6 +163,15 @@ class Oem(unittest.TestCase):
         self.web["https://nomail.in"] = "Mail: nomailmills@gmail.com."
         self.assertEqual(oem.address(self.found[1])[0], "nomailmills@gmail.com")
 
+    def test_the_sales_desk_beats_hr_and_customer_care(self):
+        page = "corphr@mill.co.in customercare@mill.co.in cs@mill.co.in vikram@mill.co.in info@mill.co.in sales.north@mill.co.in purchase@mill.co.in"
+        self.web["https://mill.co.in"] = page
+        self.assertEqual(oem.address(self.found[0])[0], "sales.north@mill.co.in")
+        self.web["https://mill.co.in"] = "corphr@mill.co.in customercare@mill.co.in vikram@mill.co.in"
+        self.assertEqual(oem.address(self.found[0])[0], "vikram@mill.co.in")
+        self.web["https://mill.co.in"] = "corphr@mill.co.in customercare@mill.co.in"
+        self.assertEqual(oem.address(self.found[0])[0], "customercare@mill.co.in")
+
     def test_sister_domain_beats_a_dealers_free_address(self):
         page = "dealer1380@gmail.com info@otherdealer.com sales.mfd@labindia.com"
         self.web = {"https://labindia-analytical.com": page}
@@ -232,6 +241,19 @@ class Oem(unittest.TestCase):
             self.work()
         self.assertEqual(len(chat.pings), 1)
         self.assertIn("🔍 No maker with an email address found (1 without one, see Details)", chat.pings[0])
+
+    def test_the_email_fits_goods_and_services(self):
+        r = self.draft()
+        self.assertEqual(r["subject"], f"Authorisation and quotation for government bid GEM/2026/B/{Oem.ref}: Markin Cloth")
+        self.assertIn("supply this item", r["body"])
+        read = copy.deepcopy(READ)
+        service = dict(self.case, title="Custom Bid for Services - Annual maintenance of the gas detection system at the main laboratory")
+        mail = oem.draft(service, read, US)
+        self.assertTrue(mail["subject"].endswith(": Annual maintenance of the gas detection system at the main"))
+        self.assertIn("offer your service", mail["body"])
+        self.assertIn("provide this service", mail["body"])
+        self.assertNotIn("freight", mail["body"])
+        self.assertNotIn(":", oem.draft(dict(self.case, title="Item 1 , Item 2"), read, US)["subject"].split(str(Oem.ref))[1])
 
     def test_at_most_three_at_once(self):
         self.found = [{"name": f"M{i}", "website": f"https://m{i}.in", "contact_page": "", "why": ""} for i in range(6)]
