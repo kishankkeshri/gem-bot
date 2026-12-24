@@ -255,6 +255,19 @@ class Oem(unittest.TestCase):
         self.assertNotIn("freight", mail["body"])
         self.assertNotIn(":", oem.draft(dict(self.case, title="Item 1 , Item 2"), read, US)["subject"].split(str(Oem.ref))[1])
 
+    def test_a_named_brand_is_asked_with_its_partners_only(self):
+        read = copy.deepcopy(READ)
+        read["facts"] += [{"field": "make", "value": "Honeywell"}, {"field": "model", "value": "HC900"}]
+        self.found = [{"name": "Other Maker", "website": "https://mill.co.in", "contact_page": "", "why": "", "role": "maker"},
+                      {"name": "Partner", "website": "https://loom.in", "contact_page": "", "why": "", "role": "partner"},
+                      {"name": "Honeywell", "website": "https://hw.in", "contact_page": "", "why": "", "role": "brand"}]
+        got = oem.find(self.case, read, [])
+        self.assertEqual([c["name"] for c in got], ["Honeywell", "Partner"])
+        self.assertIn("names the brand Honeywell (model HC900)", self.ask.call_args.args[2][0]["text"])
+        read["facts"][-2]["value"] = "Honeywell or equivalent"
+        self.assertEqual(oem.fixed_brand(self.case, read), "")
+        self.assertEqual(len(oem.find(self.case, read, [])), 3)  # an open brand: anyone who makes it
+
     def test_at_most_three_at_once(self):
         self.found = [{"name": f"M{i}", "website": f"https://m{i}.in", "contact_page": "", "why": ""} for i in range(6)]
         self.web = {f"https://m{i}.in": f"info@m{i}.in" for i in range(6)}
@@ -393,7 +406,7 @@ class Oem(unittest.TestCase):
         self.assertIn("scan.pdf – I can't read it", papers[0])
         self.assertIn("(some pages could not be read)", papers[1])
         self.assertEqual(cases.request(r["id"])["status"], "replied")  # not clearly the letter: the owner looks
-        self.assertIn("look at the papers from Mill", ping)
+        self.assertIn("sent scan.pdf, half.pdf: is it the letter?", ping)
         self.assertIn("📬 Answers", chat.card(self.id)[1])
         self.assertIn("scan.pdf", bot.case_action("answers", self.id)[0][0])
 

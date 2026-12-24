@@ -43,7 +43,15 @@ def _post(token: str, method: str, data: dict, files) -> requests.Response:
             time.sleep(wait)
 
 
-def keyboard(sid: str, status: str = "new") -> str:
+def easy(b: dict) -> bool:
+    """No manufacturer's letter asked and no money up front (EMD nil or waivable): the bids the owner can file now
+    (owner, 24 Dec 2026). They get the Go ahead button at once."""
+    r = b["best"].get("emd")
+    return b["best"]["rating"] != "RED" and bool(r) and not r["money_in"] and str(b["f"]("oem_auth_required")).lower() not in ("true", "yes")
+
+
+def keyboard(sid: str, status: str = "new", ready: bool = False) -> str:
+    """ready: an easy bid (see easy), whose Go ahead needs no Watch tap first."""
     import json
     watch = "⭐ Watching" if status == "watch" else "⭐ Watch"
     skip = "⏭ Skipped" if status == "skip" else "⏭ Skip"
@@ -52,7 +60,7 @@ def keyboard(sid: str, status: str = "new") -> str:
         {"text": skip, "callback_data": f"s:{sid}"},
         {"text": "📄 PDF", "callback_data": f"p:{sid}"},
     ]]
-    if status == "watch" and cases.enabled():
+    if (status == "watch" or ready and status != "skip") and cases.enabled():
         rows.append([{"text": "🚀 Go ahead", "callback_data": f"g:{sid}"}])
     return json.dumps({"inline_keyboard": rows})
 
@@ -218,7 +226,7 @@ def card(b: dict, entities: dict, today: date) -> str:
     place = " ".join(x for x in [f("consignee_pin"), b["row"].get("location")] if x)
     qty = f" · Qty {f('qty')}" if f("qty") else ""
 
-    L = [("🎯 <b>IIT ISM</b> · " if b.get("focus") else "")
+    L = (["🟢 <b>No OEM letter · no EMD</b> – you can file this one"] if easy(b) else []) + [("🎯 <b>IIT ISM</b> · " if b.get("focus") else "")
          + f"{EMOJI[a['rating']]} <b>{a['rating']}</b> · {html.escape(ent_name)} · {when}",
          f"<b>{html.escape(item(b)[:140])}</b>{qty}"]
     if b.get("nit_update"):

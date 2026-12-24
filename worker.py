@@ -330,9 +330,11 @@ def _answer(case: dict, row: dict, kind: str, message) -> None:
         if cases.move(cid, ("needs_oem",), "preparing"):
             cases.enqueue(cid, "forms")
         casecard.sync(cid, f"✅ <b>Green flag:</b> {who} sent the authorisation letter for this bid. The forms are next.")
+    elif papers:  # not clearly the letter: one ping, the owner taps 📬 Answers on the card
+        casecard.sync(cid, f"📬 {who} sent {', '.join(html.escape(n[:40]) for n, _ in papers[:4])}: is it the letter? Tap 📬 Answers"
+                      + (f"\n⚠️ {note}" if not wrote else ""))
     elif not wrote:
         casecard.sync(cid, f"⚠️ {who} answered, and {note}")
-    # papers that are not clearly the letter: the card asks the owner to look (a to-do), nothing more is sent
 
 
 def _answer_back(case: dict, row: dict, message, papers: bool) -> "tuple[bool, str]":

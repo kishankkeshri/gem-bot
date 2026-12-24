@@ -277,12 +277,13 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
     # Otherwise IIT ISM (focus) bids always get a card, RED too, so the reason is visible
     # HIDE_RED: not even an IIT ISM red (owner's choice, 22 Dec 2026): a red bid can't be bid, so it is only counted in the header
     worth = [b for b in bids if b["best"]["rating"] != "RED" or not hide_red and (b.get("focus") or not red_as_list)]
+    worth.sort(key=lambda b: not cards.easy(b))  # the ones you can file now first, the order otherwise kept
     for b in worth[:max_cards]:
         key = f"{b['row']['source']}:{b['row']['external_id']}"
         sid = state.short_id(key)
         prev = state.load()["bids"].get(sid, {})
         body = dict(chat_id=chat, parse_mode="HTML", disable_web_page_preview="true",
-                    text=cards.card(b, by_id, today), reply_markup=cards.keyboard(sid, prev.get("status", "new")))
+                    text=cards.card(b, by_id, today), reply_markup=cards.keyboard(sid, prev.get("status", "new"), cards.easy(b)))
         try:
             if REFRESH and prev.get("message_id"):  # update the card already in the chat instead of a duplicate
                 try:
@@ -300,7 +301,7 @@ def send_cards(bids: list[dict], entities: list[dict], today: date, failures: li
             st["bids"][sid] = {"key": key, "title": report.item(b), "org": b["f"]("org") or b["row"]["org"],
                                "end": b["end"].isoformat() if b["end"] else None, "doc_url": b["row"]["doc_url"],
                                "pdf": str(b["pdf"]) if b.get("pdf") else None, "rating": b["best"]["rating"],
-                               "status": st["bids"].get(sid, {}).get("status", "new"), "message_id": msg["message_id"]}
+                               "status": st["bids"].get(sid, {}).get("status", "new"), "message_id": msg["message_id"], "easy": cards.easy(b)}
         _t.sleep(1.1)  # Telegram allows ~1 message/second per chat
     if len(worth) > max_cards:
         cards.tg(token, "sendMessage", chat_id=chat, text=f"… {len(worth) - max_cards} more bids not shown (MAX_CARDS={max_cards}).")

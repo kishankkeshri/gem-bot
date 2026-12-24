@@ -136,6 +136,18 @@ class Chat(unittest.TestCase):
         self.assertNotIn("Go ahead", cards.keyboard("abc"))
         self.assertNotIn("Go ahead", cards.keyboard("abc", "skip"))
         self.assertEqual(json.loads(cards.keyboard("abc", "watch"))["inline_keyboard"][1][0]["callback_data"], "g:abc")
+        self.assertIn("Go ahead", cards.keyboard("abc", "new", ready=True))  # no OEM letter, no EMD: no Watch tap needed
+        self.assertNotIn("Go ahead", cards.keyboard("abc", "skip", ready=True))
+        facts = {"oem_auth_required": None}
+        bid = {"best": {"rating": "AMBER", "emd": {"money_in": False}}, "f": lambda k: facts.get(k)}
+        self.assertTrue(cards.easy(bid))
+        for change in ({"oem_auth_required": "Yes"},):
+            facts.update(change)
+            self.assertFalse(cards.easy(bid))
+        facts["oem_auth_required"] = None
+        self.assertFalse(cards.easy(dict(bid, best={"rating": "AMBER", "emd": {"money_in": True}})))
+        self.assertFalse(cards.easy(dict(bid, best={"rating": "RED", "emd": {"money_in": False}})))
+        self.assertFalse(cards.easy(dict(bid, best={"rating": "AMBER"})))  # EMD not worked out: not easy
         with mock.patch.dict(os.environ, PIPELINE="off"):
             self.assertNotIn("Go ahead", cards.keyboard("abc", "watch"))
             bot.on_button({"id": "1", "data": "g:abc"})

@@ -80,7 +80,7 @@ def on_button(q: dict) -> None:
             print("supabase status sync failed:", e, flush=True)
         _ack(q, {"watch": "Added to watch list ⭐", "skip": "Skipped", "new": "Undone"}[bid["status"]])
         tg(TOKEN, "editMessageReplyMarkup", chat_id=CHAT, message_id=msg.get("message_id"),
-           reply_markup=keyboard(sid, bid["status"]))
+           reply_markup=keyboard(sid, bid["status"], bid.get("easy", False)))
     elif action == "p":
         now = time.time()
         if now - _pdf_last.get(sid, 0) < PDF_REPEAT_SECONDS:
