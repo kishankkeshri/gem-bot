@@ -302,43 +302,43 @@ def check_inbox() -> None:
             print(f"mail case {case['id']}: {e.__class__.__name__}", flush=True)
             say(f"📬 {title(case)}\nThere is an email about <b>{html.escape(row['oem'][:80])}</b> that I could not handle. Please open it in Gmail.")
         cases.log(case["id"], "mail", id=mid, request=row["id"], what=kind)
+        _card(case["id"])
 
 
 def _answer(case: dict, row: dict, kind: str, message) -> None:
-    who, esc, under = f"<b>{html.escape(row['oem'][:80])}</b>", html.escape, casecard.message_id(case["id"])
+    """An email about one of our requests. The owner hears only of a letter (the green flag) or of what needs them;
+    the rest shows on the card. Owner's choice of 24 Dec 2026: minimal messages."""
+    cid, who = case["id"], f"<b>{html.escape(row['oem'][:80])}</b>"
     if kind == "bounce":
         cases.change_request(row["id"], ("sent",), status="bounced")
-        _ask_others_if_none_left(case)
-        say(f"↩️ {title(case)}\nThe email to {who} ({esc(row['email'])}) could not be delivered. If you find a better address:\n"
-            f"<code>/oem {case['id']} name@company.com {esc(row['oem'][:60])}</code>", reply_to=under)
+        oem.ask_others_if_none_left(case)
+        return
+    if kind != "reply":  # an automatic answer, or mail from them that is not about ours: keep waiting
         return
     text = mailer.text_of(message)
-    if kind == "auto":
-        say(f"🤖 {title(case)}\nAutomatic answer from {who}, so I keep waiting:\n\n{esc(text[:500])}", reply_to=under)
-        return
-    if kind == "maybe":
-        say(f"📨 {title(case)}\nThis email came from {who}, but it is not an answer to ours. Open it in Gmail if it matters:\n"
-            f"<i>{esc(str(message.get('Subject') or 'no subject')[:150])}</i>", reply_to=under)
-        return
     reply, papers = {"from": str(message.get("From"))[:200], "text": text[:5000]}, mailer.attachments(message)
     if not papers and oem.declined(text) and cases.change_request(row["id"], ("sent", "replied"), status="refused", replied_at=cases.now(), reply=reply):
-        casecard.sync(case["id"], f"❌ {who} declined: “{esc(text[:150])}”")
-        _ask_others_if_none_left(case)
+        oem.ask_others_if_none_left(case)
         return
+    kept = [_keep_attachment(case, row, name, data) for name, data in papers]
+    reply["papers"] = [line for line, _ in kept]
     cases.change_request(row["id"], ("sent", "replied"), status="replied", replied_at=cases.now(), reply=reply)
-    L = [f"📬 {title(case)}", f"Answer from {who}:", "", (esc(text[:400]) or "<i>(no text, only what is attached)</i>") + ("…" if len(text) > 400 else "")]
-    for name, data in papers:
-        L.append(_keep_attachment(case, row, name, data))
-    if drive.enabled():
-        cases.enqueue(case["id"], "drive")
-    L.append(_answer_back(case, row, message, bool(papers)))
-    say("\n".join(L), [("✅ Letter received", f"o:received:{row['id']}:0"), ("❌ They refused", f"o:refused:{row['id']}:0")], reply_to=under)
+    if papers and drive.enabled():
+        cases.enqueue(cid, "drive")
+    wrote, note = _answer_back(case, row, message, bool(papers))
+    if any(letter for _, letter in kept) and cases.change_request(row["id"], ("replied",), status="received"):
+        if cases.move(cid, ("needs_oem",), "preparing"):
+            cases.enqueue(cid, "forms")
+        casecard.sync(cid, f"✅ <b>Green flag:</b> {who} sent the authorisation letter for this bid. The forms are next.")
+    elif not wrote:
+        casecard.sync(cid, f"⚠️ {who} answered, and {note}")
+    # papers that are not clearly the letter: the card asks the owner to look (a to-do), nothing more is sent
 
 
-def _answer_back(case: dict, row: dict, message, papers: bool) -> str:
-    """Write back by ourselves (owner's choice of 24 Dec 2026): thanks, our details, whom to call. -> a line for the message"""
+def _answer_back(case: dict, row: dict, message, papers: bool) -> "tuple[bool, str]":
+    """Write back by ourselves (owner's choice of 24 Dec 2026): thanks, our details, whom to call. -> (written, why not)"""
     if sum(e.get("request") == row["id"] for e in cases.events(case["id"], "answered")) >= oem.MAX_ANSWERS:
-        return "✋ Not answered by me: we have written back to them often enough, please reply yourself"
+        return False, "I have written back to them often enough: please reply yourself"
     try:
         address = forms.details().get("address", "")
     except Exception:  # noqa: BLE001 - the firm's papers are not on this machine
@@ -346,20 +346,13 @@ def _answer_back(case: dict, row: dict, message, papers: bool) -> str:
     try:
         to = mailer.answer(row, message, oem.answer(row, oem.firm(), mailer.us(), address, papers))
     except (mailer.Refused, mailer.Unsure, Wait) as e:
-        return f"⚠️ I could not write back ({html.escape(str(e) or e.__class__.__name__)[:80]}), please reply yourself"
+        return False, f"I could not write back ({html.escape(str(e) or e.__class__.__name__)[:80]}): please reply yourself"
     cases.log(case["id"], "answered", request=row["id"], to=to)
-    return "↩️ I wrote back with our details and the contact number"
+    return True, ""
 
 
-def _ask_others_if_none_left(case: dict) -> None:
-    """Every maker said no or could not be reached: look for others, up to oem.MAX_ASKED in all."""
-    rows = cases.requests(case["id"])
-    if case["state"] == "needs_oem" and all(r["status"] in cases.GIVEN_UP for r in rows) and len(rows) < oem.MAX_ASKED:
-        cases.enqueue(case["id"], "oem")
-
-
-def _keep_attachment(case: dict, row: dict, name: str, data: bytes) -> str:
-    """Save it and say whether it names this bid and our firm. -> a line for the message"""
+def _keep_attachment(case: dict, row: dict, name: str, data: bytes) -> "tuple[str, bool]":
+    """Save it and say whether it names this bid and our firm. -> (a line for the card, is it the authorisation letter)"""
     files.CASES.mkdir(parents=True, exist_ok=True)
     full = f"{row['oem'][:40]}: {name}"
     with tempfile.TemporaryDirectory(dir=files.CASES) as tmp:
@@ -370,10 +363,11 @@ def _keep_attachment(case: dict, row: dict, name: str, data: bytes) -> str:
     words = deep_read._letters(" ".join(p for x in saved for p in files.load(case["id"], x)["pages"]))
     part = " (some pages could not be read)" if any(x["status"] == "partly_read" for x in saved) else ""
     if not words:
-        return f"📎 {html.escape(name)} – I can't read it, please check it yourself"
+        return f"📎 {html.escape(name)} – I can't read it, please check it yourself", False
     lacks = [what for what, needle in (("the bid number", case["bid_ref"].split(":", 1)[-1]), ("our firm's name", oem.firm()["name"]))
              if deep_read._letters(needle) not in words]
-    return f"📎 {html.escape(name)} – " + (f"⚠️ does not name {' or '.join(lacks)}" if lacks else "names this bid and our firm") + part
+    line = f"📎 {html.escape(name)} – " + (f"⚠️ does not name {' or '.join(lacks)}" if lacks else "names this bid and our firm") + part
+    return line, not lacks and not part and "authori" in words
 
 
 # ── forms: the buyer's annexures, filled in and - after a tap - signed ───────

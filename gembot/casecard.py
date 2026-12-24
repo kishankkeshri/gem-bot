@@ -12,7 +12,7 @@ import json
 import os
 from datetime import datetime, timedelta, timezone
 
-from gembot import cases, drive, forms
+from gembot import cases, drive, forms, oem
 from gembot.cards import REQUEST, tg, when_text
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -53,10 +53,11 @@ def todo(s: dict) -> list:
         out.append((f"check and send {len(by['draft'])} email(s)", (f"✉️ Emails ({len(by['draft'])})", f"c:emails:{cid}")))
     for r in by.get("unsure", []):
         out.append((f"look in Gmail whether the email to {r['oem'][:40]} went out", ("✉️ Emails", f"c:emails:{cid}")))
-    if by.get("replied"):
-        out.append((f"read {len(by['replied'])} answer(s): letter received or refused?", ("📬 Answers", f"c:answers:{cid}")))
-    if case["state"] == "needs_oem" and s["requests"] and all(r["status"] in cases.GIVEN_UP for r in s["requests"]):
-        out.append(("every company asked has said no or was skipped: find others or drop", ("🔍 Find others", f"c:oem:{cid}")))
+    papers = [r for r in by.get("replied", []) if (r["reply"] or {}).get("papers")]
+    if papers:
+        out.append((f"look at the papers from {', '.join(r['oem'][:30] for r in papers)}: is it the letter?", ("📬 Answers", f"c:answers:{cid}")))
+    if oem.out_of_makers(case, s["requests"], s["search"]):
+        out.append(("no maker is left to ask: find others or drop", ("🔍 Find others", f"c:oem:{cid}")))
     if s["open"]:
         out.append((f"answer {len(s['open'])} question(s) for the forms", ("❓ Questions", f"c:questions:{cid}")))
     made = {f["kind"] for f in s["files"]}

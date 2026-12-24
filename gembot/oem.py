@@ -188,6 +188,19 @@ def reminder(row: dict, us: dict, n: int = 1) -> str:
                       "----- Our earlier email -----", row["body"]])
 
 
+def ask_others_if_none_left(case: dict) -> None:
+    """Every maker said no or could not be reached: look for others, up to MAX_ASKED in all."""
+    rows = cases.requests(case["id"])
+    if case["state"] == "needs_oem" and rows and all(r["status"] in cases.GIVEN_UP for r in rows) and len(rows) < MAX_ASKED:
+        cases.enqueue(case["id"], "oem")
+
+
+def out_of_makers(case: dict, rows: list, search: dict) -> bool:
+    """Nobody left to wait for and the bot can't find more: only now is it the owner's call."""
+    return case["state"] == "needs_oem" and bool(rows) and all(r["status"] in cases.GIVEN_UP for r in rows) \
+        and (len(rows) >= MAX_ASKED or search.get("made") == 0)
+
+
 def remind_later(row: dict, n: int) -> None:
     if n <= MAX_REMINDERS:
         cases.enqueue(row["case_id"], "remind", f"{row['id']}-{n}", after_minutes=FOLLOW_UP_DAYS * 24 * 60, request=row["id"], n=n)

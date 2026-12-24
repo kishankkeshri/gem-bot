@@ -124,7 +124,8 @@ def case_action(verb: str, case_id: int) -> list[str]:
              [("It was sent", f"o:sent:{r['id']}:{r['draft_version']}"), ("Make it a draft again", f"o:again:{r['id']}:{r['draft_version']}")])
             for r in rows if r["status"] == "unsure"] or ["No email is waiting for you."]
     if verb == "answers":
-        return [(f"📬 Answer from <b>{html.escape(r['oem'][:80])}</b>:\n\n" + html.escape((r["reply"] or {}).get("text", "")[:1800] or "(only what is attached)"),
+        return [(f"📬 Answer from <b>{html.escape(r['oem'][:80])}</b>:\n\n" + html.escape((r["reply"] or {}).get("text", "")[:1800] or "(only what is attached)")
+                 + "".join(f"\n{p}" for p in (r["reply"] or {}).get("papers", [])),
                  [("✅ Letter received", f"o:received:{r['id']}:0"), ("❌ They refused", f"o:refused:{r['id']}:0")])
                 for r in cases.requests(case_id) if r["status"] == "replied"] or ["No answer is waiting for you."]
     if verb == "questions" and case["state"] in cases.FILLING:
@@ -245,9 +246,9 @@ def request_action(verb: str, rid: int, v: int) -> list:
             cases.enqueue(cid, "forms")
         return show_case(cid, f"✅ Letter of {name} received")
     if verb == "refused" and cases.change_request(rid, ("sent", "replied"), status="refused"):
+        oem.ask_others_if_none_left(case)
         left = any(r["status"] not in cases.GIVEN_UP for r in cases.requests(cid))
-        return [(f"❌ {name} noted as refused." + ("" if left else " Nobody else is being asked for this bid."),
-                 [("🔍 Find others", f"c:oem:{cid}"), ("🗑 Drop", f"c:drop:{cid}")])]
+        return [f"❌ {name} noted as refused." + ("" if left else " I am looking for other makers.")]
     return show_case(cid, "That button is out of date")
 
 

@@ -149,8 +149,10 @@ class Oem(unittest.TestCase):
             m.add_attachment(data, maintype="application", subtype="pdf", filename=name)
         self.mail.inbox.append(m)
         self.said.clear()
+        chat.pings.clear()
         worker.check_inbox()
-        return self.said[0] if self.said else None
+        self.assertEqual(self.said, [])  # answers reach the owner only through the card
+        return chat.pings[-1] if chat.pings else None
 
     # ── finding ──
     def test_address_must_stand_on_the_companys_own_site(self):
@@ -348,41 +350,46 @@ class Oem(unittest.TestCase):
     def test_answer_with_a_letter(self):
         r = self.send()
         letter = make_pdf([f"We authorise M/s Test Firm for bid GEM/2026/B/{Oem.ref}. " + "Signed by the manufacturer. " * 5])
-        text, buttons = self.answer("Yes.\n\nOn Mon, X wrote:\n> old words", to=r["message_id"], files=[("maf.pdf", letter), ("../../x.pdf", make_pdf(["For another bid. " * 9]))])
-        self.assertIn("Yes.", text)
-        self.assertNotIn("old words", text)
-        self.assertIn("maf.pdf – names this bid and our firm", text)
-        self.assertIn("x.pdf – ⚠️ does not name the bid number or our firm&#x27;s name".replace("&#x27;", "'"), text)
-        self.assertEqual(cases.request(r["id"])["status"], "replied")
-        self.said.clear()
+        ping = self.answer("Yes.\n\nOn Mon, X wrote:\n> old words", to=r["message_id"], files=[("maf.pdf", letter), ("../../x.pdf", make_pdf(["For another bid. " * 9]))])
+        self.assertIn("Green flag", ping)
+        reply = cases.request(r["id"])["reply"]
+        self.assertEqual(reply["text"], "Yes.")
+        self.assertIn("maf.pdf – names this bid and our firm", reply["papers"][0])
+        self.assertIn("x.pdf – ⚠️ does not name the bid number or our firm's name", reply["papers"][1])
+        self.assertEqual((cases.request(r["id"])["status"], cases.find("id", self.id)["state"]), ("received", "preparing"))
+        chat.pings.clear()
         worker.check_inbox()
-        self.assertEqual(self.said, [])
-        self.tap(self.button(buttons, "received"))
-        self.assertEqual(cases.find("id", self.id)["state"], "preparing")
+        self.assertEqual(chat.pings, [])  # the same email is not handled twice
         kinds = [d["kind"] for d in worker.deep_read.load_docs(self.id)[0]]
         self.assertNotIn("oem_letter", kinds)
 
     def test_answer_that_is_only_a_scan(self):
         r = self.send()
         with mock.patch.object(worker.pdf, "_ocr", lambda *a: {}):
-            text, _ = self.answer("", to=r["message_id"], files=[("scan.pdf", make_pdf(["", ""])), ("half.pdf", make_pdf(["Dear Sir, we agree to this. " * 5, ""]))])
-        self.assertIn("no text", text)
-        self.assertIn("scan.pdf – I can't read it", text)
-        self.assertIn("(some pages could not be read)", text.split("half.pdf")[1])
+            ping = self.answer("", to=r["message_id"], files=[("scan.pdf", make_pdf(["", ""])), ("half.pdf", make_pdf(["Dear Sir, we agree to this. " * 5, ""]))])
+        papers = cases.request(r["id"])["reply"]["papers"]
+        self.assertIn("scan.pdf – I can't read it", papers[0])
+        self.assertIn("(some pages could not be read)", papers[1])
+        self.assertEqual(cases.request(r["id"])["status"], "replied")  # not clearly the letter: the owner looks
+        self.assertIn("look at the papers from Mill", ping)
+        self.assertIn("📬 Answers", chat.card(self.id)[1])
+        self.assertIn("scan.pdf", bot.case_action("answers", self.id)[0][0])
 
     def test_kinds_of_mail(self):
         r = self.send()
         mid = r["message_id"]
-        self.assertIsNone(self.answer("Offer!", sender="spam@shop.com", Subject="Sale"))
-        self.assertIn("Automatic", self.answer("Away", to=mid, Auto_Submitted="auto-replied")[0])
-        self.assertIn("not an answer", self.answer("News", sender="news@mill.co.in", Subject="Newsletter")[0])
-        self.assertEqual(cases.request(r["id"])["status"], "sent")
-        self.assertIn("Answer from", self.answer("Lost thread", sender="owner@gmail.com", Subject=f"bid [Ref GB-{r['id']}]")[0])
+        for mail in ({"text": "Offer!", "sender": "spam@shop.com", "Subject": "Sale"}, {"text": "Away", "to": mid, "Auto_Submitted": "auto-replied"},
+                     {"text": "News", "sender": "news@mill.co.in", "Subject": "Newsletter"}):
+            self.assertIsNone(self.answer(**mail))
+        self.assertEqual((cases.request(r["id"])["status"], len(self.mail.sent)), ("sent", 1))  # kept waiting, nothing written
+        self.assertIsNone(self.answer("Lost thread", sender="owner@gmail.com", Subject=f"bid [Ref GB-{r['id']}]"))
+        self.assertEqual(cases.request(r["id"])["status"], "replied")
 
     def test_bounce(self):
         r = self.send()
-        self.assertIn("could not be delivered", self.answer("Not found", sender="mailer-daemon@googlemail.com", to=r["message_id"])[0])
+        self.assertIsNone(self.answer("Not found", sender="mailer-daemon@googlemail.com", to=r["message_id"]))
         self.assertEqual(cases.request(r["id"])["status"], "bounced")
+        self.assertTrue(store._req("GET", "pipeline_jobs", params={"case_id": f"eq.{self.id}", "kind": "eq.oem", "status": "eq.queued"}))
         new, = bot.add_oem(f"/oem {self.id} sales@mill.co.in Mill")
         self.assertIn("v2", new[0])
 
@@ -392,13 +399,14 @@ class Oem(unittest.TestCase):
         self.said.clear()
         worker.check_inbox()
         self.assertEqual(self.said, [])
-        self.assertIn("Answer from", self.answer("I play the mill", sender="us@gmail.com", to=r["message_id"])[0])
+        self.answer("I play the mill", sender="us@gmail.com", to=r["message_id"])
+        self.assertEqual(cases.request(r["id"])["status"], "replied")
 
     def test_refused(self):
         r = self.send()
-        (text, buttons), = self.tap(f"o:refused:{r['id']}:0")
-        self.assertIn("Nobody else", text)
-        self.assertIn("🔍 Find others", [t for t, _ in buttons])
+        text, = self.tap(f"o:refused:{r['id']}:0")
+        self.assertIn("looking for other makers", text)
+        self.assertTrue(store._req("GET", "pipeline_jobs", params={"case_id": f"eq.{self.id}", "kind": "eq.oem", "status": "eq.queued"}))
 
     # ── reminders ──
     def test_two_follow_ups_go_by_themselves_a_day_apart(self):
@@ -417,7 +425,8 @@ class Oem(unittest.TestCase):
             self.assertIn("last follow-up" if n == 2 else "gentle follow-up", m.get_content())
         self.assertEqual(self.said, [])  # quietly
         self.assertIn("out of date", self.tap(f"o:remind:{r['id']}:1")[0])  # a button from before does nothing
-        self.assertIn("Answer from", self.answer("ok", to=self.mail.sent[-1][1]["Message-ID"])[0])
+        self.answer("ok", to=self.mail.sent[-1][1]["Message-ID"])
+        self.assertEqual(cases.requests(self.id)[0]["status"], "replied")
 
     def test_no_follow_up_on_a_sunday(self):
         self.assertEqual(oem.minutes_to_working_day(datetime(2026, 12, 21, 9, 0, tzinfo=oem.IST)), 0)
@@ -427,7 +436,8 @@ class Oem(unittest.TestCase):
             self.work(("remind", "mail"))
         self.assertEqual(len(self.mail.sent), 1)
         self.assertEqual(cases.requests(self.id)[0]["reminders"], 0)
-        self.assertIn("Answer from", self.answer("ok", to=self.mail.sent[-1][1]["Message-ID"])[0])
+        self.answer("ok", to=self.mail.sent[-1][1]["Message-ID"])
+        self.assertEqual(cases.requests(self.id)[0]["status"], "replied")
 
     def test_no_follow_up_after_an_answer(self):
         r = self.send()
@@ -443,7 +453,7 @@ class Oem(unittest.TestCase):
         with mock.patch.object(oem, "firm", lambda: contact), mock.patch.object(worker.forms, "details", lambda: {"address": "Bank More, Dhanbad"}):
             r = self.send()
             self.assertIn("Kishan\nClient Relations\nTest Firm\nPhone: 9000000002", self.mail.sent[0][1].get_content())
-            text, _ = self.answer("Kindly share your contact details and address.", to=r["message_id"])
+            text = self.answer("Kindly share your contact details and address.", to=r["message_id"])
         (to,), m = self.mail.sent[-1]
         body = m.get_content()
         self.assertEqual(to, "us@gmail.com")  # test mode
@@ -452,7 +462,7 @@ class Oem(unittest.TestCase):
         self.assertIn(r["message_id"], m["References"])
         for part in ("Kishan, Client Relations", "Phone - 9000000002", "Bank More, Dhanbad", "us@gmail.com", "please call Kishan on 9000000002"):
             self.assertIn(part, body)
-        self.assertIn("I wrote back", text)
+        self.assertIsNone(text)  # written back quietly
 
     def test_writing_back_keeps_everyone_on_the_thread(self):
         r = self.send()
@@ -477,7 +487,7 @@ class Oem(unittest.TestCase):
     def test_writing_back_stops_after_three(self):
         r = self.send()
         for n in range(4):
-            text, _ = self.answer(f"Question {n}?", to=r["message_id"])
+            text = self.answer(f"Question {n}?", to=r["message_id"])
         self.assertEqual(len(self.mail.sent), 1 + oem.MAX_ANSWERS)
         self.assertIn("please reply yourself", text)
 
@@ -486,10 +496,17 @@ class Oem(unittest.TestCase):
         self.assertIsNone(self.answer("Regret for this item.\n\nRegards", to=r["message_id"]))
         self.assertEqual(cases.request(r["id"])["status"], "refused")
         self.assertEqual(len(self.mail.sent), 1)  # no answer to a no
-        self.assertIn("declined", chat.pings[-1])
+        self.assertEqual(chat.pings, [])  # a no is shown on the card only
         self.assertTrue(store._req("GET", "pipeline_jobs", params={"case_id": f"eq.{self.id}", "kind": "eq.oem", "status": "eq.queued"}))
         self.assertFalse(oem.declined("Yes we can supply. " + "x" * 700 + " we regret nothing"))
         self.assertTrue(oem.declined("Sorry, we do not deal in this product."))
+
+    def test_the_owner_is_asked_only_when_no_maker_is_left(self):
+        case, no = {"state": "needs_oem"}, [{"status": "refused"}]
+        self.assertFalse(oem.out_of_makers(case, no, {"made": 3}))  # the bot is looking for others
+        self.assertTrue(oem.out_of_makers(case, no, {"made": 0}))
+        self.assertTrue(oem.out_of_makers(case, no * oem.MAX_ASKED, {"made": 3}))
+        self.assertFalse(oem.out_of_makers(case, no + [{"status": "sent"}], {"made": 0}))
 
     def test_no_more_than_nine_makers_per_bid(self):
         with mock.patch.object(oem, "MAX_ASKED", 1):
