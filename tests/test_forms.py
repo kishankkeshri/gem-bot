@@ -258,6 +258,13 @@ class Forms(unittest.TestCase):
             said, wrong = forms.parse_answers(bad, q, q)
             self.assertEqual((said, len(wrong)), ({}, 1), bad)
 
+    def test_no_questions_while_waiting_for_the_makers_letter(self):
+        self.work()
+        cases.move(self.id, ("preparing",), "needs_oem")
+        todo = [t for t, _ in casecard.todo(casecard.look(self.id))]
+        self.assertFalse([t for t in todo if "question" in t or "sign" in t], todo)
+        self.assertTrue(self.made("draft"))  # filled all the same, ready for the day the letter comes
+
     def test_a_dash_leaves_the_blank_empty_and_counts_as_answered(self):
         self.work()
         self.answer("1: a\n2: -")

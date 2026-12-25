@@ -58,10 +58,11 @@ def todo(s: dict) -> list:
         out.append((f"look at the papers from {', '.join(r['oem'][:30] for r in papers)}: is it the letter?", ("📬 Answers", f"c:answers:{cid}")))
     if oem.out_of_makers(case, s["requests"], s["search"]):
         out.append(("no maker is left to ask: find others or drop", ("🔍 Find others", f"c:oem:{cid}")))
-    if s["open"]:
+    waiting = case["state"] == "needs_oem"  # forms are filled meanwhile, but asked about only once a maker says yes (owner, 25 Dec 2026)
+    if s["open"] and not waiting:
         out.append((f"answer {len(s['open'])} question(s) for the forms", ("❓ Questions", f"c:questions:{cid}")))
     made = {f["kind"] for f in s["files"]}
-    if "draft" in made and not s["open"] and "signed" not in made:
+    if "draft" in made and not s["open"] and "signed" not in made and not waiting:
         out.append(("check the forms in Drive, then sign", ("✍️ Sign and stamp", f"c:sign-{forms.version(s['sheets'], s['said'])}:{cid}")))
     if "signed" in made and case["state"] == "ready":
         out.append(("put in your prices and file the bid on GeM", None))
