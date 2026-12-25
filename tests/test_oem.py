@@ -266,6 +266,9 @@ class Oem(unittest.TestCase):
         self.assertIn("names the brand Honeywell (model HC900)", self.ask.call_args.args[2][0]["text"])
         read["facts"][-2]["value"] = "Honeywell or equivalent"
         self.assertEqual(oem.fixed_brand(self.case, read), "")
+        self.assertEqual(len(oem.find(self.case, read, [])), 2)  # the search itself named a brand: still only it and its partners
+        for c in self.found:
+            c["role"] = "maker"
         self.assertEqual(len(oem.find(self.case, read, [])), 3)  # an open brand: anyone who makes it
 
     def test_at_most_three_at_once(self):
