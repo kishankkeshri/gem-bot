@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -129,7 +130,7 @@ def keep(case_id: int, kind: str, name: str, tmp: Path, url: "str | None" = None
     if old and old["path"] and old["sha256"] and not doc["scanned"] and not doc["unread"] and load(case_id, old)["pages"] == doc["pages"]:
         return False  # GeM may rebuild a PDF: same words, other bytes
     sha, rel = _place(case_id, kind, tmp, ext)
-    (CASES / str(case_id) / f"{rel}.json").write_text(json.dumps(doc))
+    _durable(CASES / str(case_id) / f"{rel}.json", json.dumps(doc).encode())
     cases.record_file(case_id, kind, name, source_url=url, sha256=sha, path=rel, pages=len(doc["pages"]),
                       status="partly_read" if doc["unread"] else "read")
     return not (old and old["sha256"] == sha)
@@ -158,15 +159,47 @@ def _unreadable(case_id: int, kind: str, name: str, tmp: Path, url, why: str) ->
 
 
 def _place(case_id: int, kind: str, tmp: Path, ext: str) -> "tuple[str, str]":
-    sha = hashlib.sha256(tmp.read_bytes()).hexdigest()
-    folder = CASES / str(case_id)
-    folder.mkdir(parents=True, exist_ok=True)
+    data = tmp.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
     rel = f"{kind}_{sha[:16]}.{ext}"
-    shutil.move(str(tmp), folder / rel)
+    _durable(CASES / str(case_id) / rel, data)
+    tmp.unlink()
     return sha, rel
 
 
+def intact(case_id: int, row: dict) -> bool:
+    """The saved copy is whole: not empty, and its text (for a file that was read) can be loaded."""
+    f = CASES / str(case_id) / (row["path"] or "")
+    if not row["path"] or not f.is_file() or f.stat().st_size == 0:
+        return False
+    if row["status"] not in ("read", "partly_read"):
+        return True
+    try:
+        json.loads((f.parent / f"{f.name}.json").read_text())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _nothing() -> dict:
+    return {"pages": [], "scanned": [], "unread": []}
+
+
+def _durable(path: Path, data: bytes) -> None:
+    """Whole or not at all: the Pi may lose power mid-write (24 Dec 2026 left four empty files that broke a case's reading)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    with open(part, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(part, path)
+
+
 def load(case_id: int, row: dict) -> dict:
-    """The saved text of a file; empty when it was never read."""
+    """The saved text of a file; empty when it was never read, or when what was saved is damaged (the next fetch writes it again)."""
     f = CASES / str(case_id) / f"{row['path']}.json"
-    return json.loads(f.read_text()) if row["path"] and f.exists() else {"pages": [], "scanned": [], "unread": []}
+    try:
+        return json.loads(f.read_text()) if row["path"] and f.exists() else _nothing()
+    except ValueError:
+        return _nothing()

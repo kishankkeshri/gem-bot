@@ -158,6 +158,18 @@ class Worker(unittest.TestCase):
         self.assertEqual((self.said, chat.pings), ([], []))
         self.assertFalse([u for u in self.gem.asked if "/resources/" in u])
 
+    def test_a_file_cut_off_by_a_power_cut_is_written_again(self):
+        case = self.open()
+        self.work()
+        row = self.rows(case)["Scope of Work (11.pdf)"]
+        saved = files.CASES / str(case["id"]) / f"{row['path']}.json"
+        good = files.load(case["id"], row)
+        saved.write_text("")  # what the Pi left on 24 Dec 2026
+        self.assertEqual(files.load(case["id"], row)["pages"], [])  # damaged = never read, no crash
+        self.again(case)
+        self.assertEqual(files.load(case["id"], self.rows(case)["Scope of Work (11.pdf)"]), good)
+        self.assertFalse(list((files.CASES / str(case["id"])).glob("*.part")))
+
     # ── dates ──
     def corrigendum(self, text):
         self.gem.pages[f"{B}/bidding/bid/viewCorrigendum/{self.id}"] = text

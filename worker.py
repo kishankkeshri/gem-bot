@@ -107,7 +107,7 @@ def collect(job: dict) -> None:
             return
 
         current, linked = cases.files(cid), {url for _, _, url in found}
-        have = {f["source_url"] for f in current if f["sha256"] and f["source_url"]}
+        have = {f["source_url"] for f in current if f["sha256"] and f["source_url"] and files.intact(cid, f)}  # a damaged copy is fetched again
         for f in current:  # a file the buyer took out of the bid no longer counts
             if main and f["source_url"] and f["kind"] != "bid" and f["source_url"] not in linked:
                 cases.set_file_status(f["id"], "outdated")
